@@ -2,6 +2,7 @@
 import {
   SUGAR, SUGAR_TEXT, SETS_LIGHT, SETS_START, SETS_FULL, START_PERIOD_DAYS, NIGHT_CHECK_COUNT,
   WEIGHTS_SINGLE, WEIGHTS_DOUBLE, PLATES_PER_SIDE, PLANK, WRESTLING, EXERCISES,
+  WRESTLING_LEVELS, WRESTLING_LEVEL_UP_AFTER, WRESTLING_ROUNDS, MAP,
 } from './config.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -400,14 +401,20 @@ export function parseVideo(input) {
   }
   if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
   const start = parseTime(url.searchParams.get('t') || url.searchParams.get('start'));
-  return { id, start };
+  const out = { id, start };
+  if (/\/shorts\//.test(url.pathname)) out.short = true;
+  return out;
 }
 
+// Shorts: pušta se odmah poslije dodira, bez zvuka, u krug (loop + playlist s istim ID-om).
 export function embedUrl(v) {
-  return `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&playsinline=1${v.start ? `&start=${v.start}` : ''}`;
+  const base = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&playsinline=1`;
+  if (v.short) return `${base}&autoplay=1&mute=1&loop=1&playlist=${v.id}${v.start ? `&start=${v.start}` : ''}`;
+  return `${base}${v.start ? `&start=${v.start}` : ''}`;
 }
 
 export function watchUrl(v) {
+  if (v.short) return `https://www.youtube.com/shorts/${v.id}`;
   return `https://www.youtube.com/watch?v=${v.id}${v.start ? `&t=${v.start}s` : ''}`;
 }
 
@@ -462,4 +469,121 @@ export function sugarCsv(measurements, sessions) {
 
 export function exerciseFor(key) {
   return EXERCISES[key];
+}
+
+// ---------- Hrvački nivoi ----------
+export function levelCfg(level) {
+  const l = WRESTLING_LEVELS.find((x) => x.level === level) || WRESTLING_LEVELS[0];
+  return { ...WRESTLING, rounds: l.rounds, workSec: l.workSec, restSec: l.restSec, level: l.level };
+}
+
+export function levelText(level) {
+  const c = levelCfg(level);
+  return `N${c.level}: ${c.rounds} × ${fmtSec(c.workSec)} rad / ${fmtSec(c.restSec)} pauza`;
+}
+function fmtSec(sec) {
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+// Runda 6 i dalje: "Sve zajedno"
+export function roundInfo(i) {
+  return WRESTLING_ROUNDS[Math.min(i, WRESTLING_ROUNDS.length - 1)];
+}
+
+// Hrvanje se računa kao završeno kad su odrađene sve runde tog nivoa.
+// Stari zapisi nemaju nivo: to je bio N1.
+export function wrestlingFinished(session) {
+  const w = session && session.wrestling;
+  if (!w || w.roundsDone == null) return false;
+  return w.roundsDone >= levelCfg(w.level || 1).rounds;
+}
+
+export function wrestlingLevelState(sessions, settings = {}) {
+  const level = settings.wrestlingLevel || 1;
+  const since = settings.wrestlingLevelSince || 0;
+  const done = sessions.filter((s) => wrestlingFinished(s) && (s.wrestling.level || 1) === level
+    && (s.wrestling.endedAt || s.endedAt || s.startedAt) >= since).length;
+  const max = WRESTLING_LEVELS[WRESTLING_LEVELS.length - 1].level;
+  const need = WRESTLING_LEVEL_UP_AFTER;
+  return {
+    level, done: Math.min(done, need), need,
+    canUp: level < max && done >= need,
+    canDown: level > 1,
+    max: level >= max,
+  };
+}
+
+// ---------- Put do maja ----------
+export function mapStart() {
+  const [y, m, d] = MAP.start;
+  return new Date(y, m - 1, d).getTime();
+}
+
+// Svaki završen trening od početka staze popuni jedno polje. Preskočen trening ništa ne briše.
+export function mapState(sessions) {
+  const from = mapStart();
+  const filled = Math.min(MAP.fields,
+    sessions.filter((s) => s.status === 'completed' && s.startedAt >= from).length);
+  const cur = Math.min(filled + 1, MAP.fields); // sljedeće polje
+  const stageIdx = Math.min(Math.floor((filled >= MAP.fields ? MAP.fields - 1 : filled) / MAP.stageEvery), MAP.stages.length - 1);
+  return {
+    filled,
+    fields: MAP.fields,
+    next: filled >= MAP.fields ? null : cur,
+    stage: MAP.stages[stageIdx],
+    stageIdx,
+    finished: filled >= MAP.fields,
+  };
+}
+
+// Šta je ovaj trening popunio na mapi (za sažetak)
+export function mapFieldFor(sessions, session) {
+  if (!session || session.status !== 'completed' || session.startedAt < mapStart()) return null;
+  const list = sessions.filter((s) => s.status === 'completed' && s.startedAt >= mapStart())
+    .sort((a, b) => a.startedAt - b.startedAt);
+  const i = list.findIndex((s) => s.id === session.id);
+  if (i < 0 || i >= MAP.fields) return null;
+  const field = i + 1;
+  const stageDone = field % MAP.stageEvery === 0 ? MAP.stages[field / MAP.stageEvery - 1] : null;
+  return { field, stageDone };
+}
+
+export function stageOfField(field) {
+  return MAP.stages[Math.min(Math.floor((field - 1) / MAP.stageEvery), MAP.stages.length - 1)];
+}
+
+// ---------- Prošli ja ----------
+// Rezultat serije u odnosu na cilj (slabija strana se računa)
+export function goalsBeaten(session) {
+  let total = 0;
+  let beaten = 0;
+  for (const e of session.entries || []) {
+    const ex = EXERCISES[e.key];
+    if (!ex) continue;
+    for (const st of e.sets || []) {
+      if (typeof st.target !== 'number') continue;
+      total++;
+      if (setValue(ex, st) >= st.target) beaten++;
+    }
+  }
+  return { total, beaten };
+}
+
+export function lastResultText(ex, entry) {
+  if (!entry || !entry.sets || !entry.sets.length) return null;
+  const st = entry.sets[0];
+  if (ex.kind === 'plank') return `${st.seconds} s`;
+  const sw = setWeight(entry, st);
+  const w = (ex.kind === 'single' || ex.kind === 'double') && sw > 0 ? `${sw} kg × ` : '';
+  if (ex.perSide) return `${w}L ${st.left} / D ${st.right}`;
+  return `${w}${st.reps}`;
+}
+
+// Zadnjih n ocjena forme za vježbu, od najstarije do najnovije
+export function formHistory(sessions, key, n = 10) {
+  return sessions
+    .filter((s) => s.closed !== false)
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .flatMap((s) => (s.entries || []).filter((e) => e.key === key && e.form).map((e) => ({ ts: s.startedAt, form: e.form })))
+    .slice(-n);
 }

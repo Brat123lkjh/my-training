@@ -5,6 +5,8 @@ import {
   nextWorkoutType, setsPerExercise, isCompleted, trainedRecently, weeklyCount, nightCheckDue, startOfWeek,
   platesPerSide, platesText, nextWeight, prevWeight, setWeight, targetFor, suggestionFor, isRecord,
   wrestlingAt, wrestlingTotalSec, trainingBlock, lastLowWaitUntil, parseVideo, embedUrl, buildBackup, parseBackup, sugarCsv,
+  watchUrl, levelCfg, levelText, roundInfo, wrestlingFinished, wrestlingLevelState, mapState, mapFieldFor, stageOfField,
+  goalsBeaten, lastResultText, formHistory,
 } from '../js/logic.js';
 import { EXERCISES, SUGAR_TEXT, WEIGHTS_SINGLE, WEIGHTS_DOUBLE } from '../js/config.js';
 
@@ -377,7 +379,7 @@ test('video linkovi', () => {
   assert.deepEqual(parseVideo('3O77G_yiFUw'), { id: '3O77G_yiFUw', start: 0 });
   assert.deepEqual(parseVideo('https://www.youtube.com/watch?v=gBAhX5t-GW4&t=200s'), { id: 'gBAhX5t-GW4', start: 200 });
   assert.deepEqual(parseVideo('https://youtu.be/gBAhX5t-GW4?t=718'), { id: 'gBAhX5t-GW4', start: 718 });
-  assert.deepEqual(parseVideo('https://youtube.com/shorts/zF0jbubK_jU'), { id: 'zF0jbubK_jU', start: 0 });
+  assert.deepEqual(parseVideo('https://youtube.com/shorts/zF0jbubK_jU'), { id: 'zF0jbubK_jU', start: 0, short: true });
   assert.equal(parseVideo('https://example.com/x'), null);
   assert.match(embedUrl({ id: 'gBAhX5t-GW4', start: 24 }), /^https:\/\/www\.youtube-nocookie\.com\/embed\/gBAhX5t-GW4\?.*start=24/);
 });
@@ -522,4 +524,106 @@ test('"Prošli ja" i rekord gledaju težinu serije', () => {
   assert.equal(targetFor({ ex, setIndex: 1, prevEntry: prev, weight: 18 }), 9);
   assert.equal(isRecord(ex, { weight: 14, sets: [{ reps: 12, weight: 14 }] }, [prev]), false, '18 kg serija je jača');
   assert.equal(isRecord(ex, { weight: 18, sets: [{ reps: 9, weight: 18 }] }, [prev]), true);
+});
+
+// ---------- 8. Shorts ----------
+test('Shorts: bez zvuka, u krug, od početka; link na youtube.com/shorts', () => {
+  const v = { id: '0OWbS1WiUGU', start: 0, short: true };
+  const u = embedUrl(v);
+  assert.match(u, /^https:\/\/www\.youtube-nocookie\.com\/embed\/0OWbS1WiUGU\?/);
+  for (const part of ['autoplay=1', 'mute=1', 'loop=1', 'playlist=0OWbS1WiUGU', 'playsinline=1']) assert.ok(u.includes(part), part);
+  assert.ok(!u.includes('start='));
+  assert.equal(watchUrl(v), 'https://www.youtube.com/shorts/0OWbS1WiUGU');
+  // vlastiti obični link ostaje kakav jeste
+  assert.equal(watchUrl({ id: 'abcdefghijk', start: 30 }), 'https://www.youtube.com/watch?v=abcdefghijk&t=30s');
+  assert.ok(!embedUrl({ id: 'abcdefghijk', start: 30 }).includes('mute=1'));
+  const ids = [...Object.values(EXERCISES).map((e) => e.video)];
+  assert.deepEqual(ids, ['0OWbS1WiUGU', 'Pw3glZCQMGM', 'maCG2yJl34o', 'wqMYwk_-P14', 'MKWBV29S6c0', 'bsAEibPzKuo', 'ba8tr1NzwXU', 'jjSaYXeKiNk', 'sMhkmr27L58', '9j8-dM55J0M']);
+});
+
+// ---------- 9. Hrvački nivoi ----------
+test('nivoi N1-N5: runde, rad i pauza', () => {
+  const want = [[5, 60, 60], [6, 60, 60], [5, 90, 60], [6, 90, 60], [5, 120, 60]];
+  want.forEach(([r, w, p], i) => {
+    const c = levelCfg(i + 1);
+    assert.deepEqual([c.rounds, c.workSec, c.restSec], [r, w, p], `N${i + 1}`);
+  });
+  assert.equal(levelText(3), 'N3: 5 × 1:30 rad / 1:00 pauza');
+  assert.equal(wrestlingTotalSec(levelCfg(2)), 6 * 60 + 5 * 60);
+  const st = wrestlingAt(10 * 60 + 5, levelCfg(2));
+  assert.deepEqual([st.round, st.phase], [5, 'work']);
+  assert.equal(roundInfo(5).name, 'Sve zajedno', 'šesta runda ponavlja "Sve zajedno"');
+  assert.equal(roundInfo(4).name, 'Sve zajedno');
+  assert.equal(roundInfo(0).name, 'Stav i kretanje');
+});
+
+test('nivo: 4 završena hrvanja do ponude; stari zapisi su N1', () => {
+  const w = (level, rounds, t = 10) => ({ status: 'completed', startedAt: t, wrestling: { startedAt: 1, level, roundsDone: rounds, endedAt: t } });
+  assert.equal(wrestlingFinished(w(undefined, 5)), true, 'stari zapis: N1, 5 rundi');
+  assert.equal(wrestlingFinished(w(2, 5)), false, 'N2 traži 6 rundi');
+  assert.equal(wrestlingFinished({ status: 'completed' }), false);
+  let st = wrestlingLevelState([w(undefined, 5), w(1, 5), w(1, 4)], {});
+  assert.deepEqual([st.level, st.done, st.need, st.canUp, st.canDown], [1, 2, 4, false, false]);
+  st = wrestlingLevelState([w(1, 5), w(1, 5), w(1, 5), w(1, 5)], {});
+  assert.equal(st.canUp, true);
+  st = wrestlingLevelState([w(1, 5), w(1, 5), w(1, 5), w(1, 5)], { wrestlingLevel: 2, wrestlingLevelSince: 5 });
+  assert.deepEqual([st.level, st.done, st.canUp, st.canDown], [2, 0, false, true], 'novi nivo broji ispočetka');
+  st = wrestlingLevelState([w(2, 6, 20)], { wrestlingLevel: 2, wrestlingLevelSince: 5 });
+  assert.equal(st.done, 1);
+  st = wrestlingLevelState(Array.from({ length: 6 }, () => w(5, 5)), { wrestlingLevel: 5 });
+  assert.deepEqual([st.max, st.canUp], [true, false], 'N5 je najviši');
+  // vraćanje na niži nivo: ranija hrvanja na tom nivou ne računaju se poslije promjene
+  st = wrestlingLevelState([w(1, 5, 1), w(1, 5, 2)], { wrestlingLevel: 1, wrestlingLevelSince: 100 });
+  assert.equal(st.done, 0);
+});
+
+// ---------- 10. Put do maja ----------
+test('mapa: 66 polja od 29.12.2026, etape na svakih 11', () => {
+  const start = new Date(2026, 11, 29, 8).getTime();
+  const mk = (n, from = start) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, status: 'completed', startedAt: from + i * DAY }));
+  assert.deepEqual(mapState([]), { filled: 0, fields: 66, next: 1, stage: 'Start', stageIdx: 0, finished: false });
+  const before = { id: 'old', status: 'completed', startedAt: new Date(2026, 11, 28, 20).getTime() };
+  const aborted = { id: 'ab', status: 'aborted', startedAt: start + 100 };
+  const list = [before, aborted, ...mk(11)];
+  const m = mapState(list);
+  assert.equal(m.filled, 11, 'trening prije 29.12. i prekinut se ne računaju');
+  assert.equal(m.stage, 'Navika');
+  assert.deepEqual(mapFieldFor(list, list[12]), { field: 11, stageDone: 'Start' });
+  assert.deepEqual(mapFieldFor(list, list[3]), { field: 2, stageDone: null });
+  assert.equal(mapFieldFor(list, before), null);
+  const full = mapState(mk(70));
+  assert.deepEqual([full.filled, full.next, full.finished, full.stage], [66, null, true, 'Maj']);
+  assert.equal(mapFieldFor(mk(66), mk(66)[65]).stageDone, 'Maj');
+  assert.deepEqual([1, 11, 12, 22, 23, 56, 66].map(stageOfField), ['Start', 'Start', 'Navika', 'Navika', 'Snaga', 'Maj', 'Maj']);
+});
+
+// ---------- 11. Prošli ja ----------
+test('pobijeđeni ciljevi: slabija strana, plank sekunde', () => {
+  const s = { entries: [
+    { key: 'A1', weight: 14, sets: [{ reps: 10, target: 9 }, { reps: 8, target: 9 }] },
+    { key: 'A2', weight: 14, sets: [{ left: 10, right: 8, target: 9 }] },
+    { key: 'B5', sets: [{ seconds: 35, target: 35 }] },
+    { key: 'A3', weight: 10, sets: [{ reps: 8 }] }, // stari zapis bez cilja
+  ] };
+  assert.deepEqual(goalsBeaten(s), { total: 4, beaten: 2 });
+});
+
+test('zadnji rezultat i istorija ocjena forme', () => {
+  assert.equal(lastResultText(EXERCISES.A1, { weight: 14, sets: [{ reps: 9 }] }), '14 kg × 9');
+  assert.equal(lastResultText(EXERCISES.B1, { weight: 0, sets: [{ left: 8, right: 7 }] }), 'L 8 / D 7');
+  assert.equal(lastResultText(EXERCISES.B5, { sets: [{ seconds: 40 }] }), '40 s');
+  assert.equal(lastResultText(EXERCISES.A1, null), null);
+  const sessions = Array.from({ length: 12 }, (_, i) => ({ startedAt: i, closed: true, entries: [{ key: 'A1', form: i === 11 ? 'bad' : 'clean', sets: [{ reps: 8 }] }] }));
+  const fh = formHistory(sessions, 'A1', 10);
+  assert.equal(fh.length, 10);
+  assert.equal(fh[9].form, 'bad', 'najnovija zadnja');
+  assert.equal(fh[0].ts, 2);
+});
+
+test('cilj u laganom treningu i poslije loše forme nije veći', () => {
+  const ex = EXERCISES.A1;
+  const prev = { weight: 14, form: 'clean', sets: [{ reps: 9, weight: 14 }] };
+  assert.equal(targetFor({ ex, setIndex: 0, prevEntry: prev, weight: 14 }), 10);
+  assert.equal(targetFor({ ex, setIndex: 0, prevEntry: prev, weight: 14, light: true }), 9);
+  assert.equal(targetFor({ ex, setIndex: 0, prevEntry: { ...prev, form: 'bad' }, weight: 14 }), 9);
 });

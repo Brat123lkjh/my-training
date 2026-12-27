@@ -1,13 +1,14 @@
 import {
   APP_VERSION, SUGAR_TEXT, EXERCISES, WORKOUTS, WARMUP, REST_SECONDS, REST_ADD_SECONDS, STOP_HINT,
   TRAINING_DAYS, WEEKLY_GOAL, BODY_PROMPT_DAY, BACKUP_REMIND_DAYS, WRESTLING, WRESTLING_ROUNDS, LIGHT_NOTE,
-  PLANK,
+  PLANK, MAP, WRESTLING_LIGHT_TEXT,
 } from './config.js';
 import {
   parseDecimal, formatDecimal, evaluateSugar, isSecondLow, updateGate, gateCanContinue,
   nextWorkoutType, setsPerExercise, trainedRecently, isCompleted, weeklyCount, nightCheckDue,
   weightList, platesText, setWeight, targetFor, suggestionFor, isRecord, upperFor, setValue,
-  wrestlingAt, trainingBlock, lastLowWaitUntil, parseVideo, embedUrl, watchUrl, buildBackup, parseBackup, sugarCsv, localDateKey,
+  wrestlingAt, trainingBlock, levelCfg, levelText, roundInfo, wrestlingLevelState, mapState, mapFieldFor,
+  stageOfField, goalsBeaten, lastResultText, formHistory, mapStart, lastLowWaitUntil, parseVideo, embedUrl, watchUrl, buildBackup, parseBackup, sugarCsv, localDateKey,
 } from './logic.js';
 import { db, newId, replacePhotos } from './db.js';
 import {
@@ -296,17 +297,18 @@ function render() {
     case 'editSession': html = renderEditSession(S.routeArg); break;
     case 'settings': html = renderSettings(); break;
     case 'photos': html = renderPhotos(); break;
+    case 'map': html = renderMap(); break;
     default: html = renderToday();
   }
   main().innerHTML = html;
   renderUpdateBanner();
   updateWakeLock();
   tick();
-  if (S.route === 'photos') hydratePhotos();
+  if (S.route === 'photos') { bindPhotoInputs(); hydratePhotos(); }
   if (backReady) ensureBackGuard();
 }
 function tabOf(route) {
-  if (['today', 'anytime', 'bodyForm'].includes(route)) return 'today';
+  if (['today', 'anytime', 'bodyForm', 'map'].includes(route)) return 'today';
   if (['exercises', 'exercise'].includes(route)) return 'exercises';
   if (['progress', 'editSession'].includes(route)) return 'progress';
   return route;
@@ -319,27 +321,31 @@ function renderUpdateBanner() {
 }
 
 // ---------- Video ----------
+function videoIframe(v) {
+  return `<iframe src="${h(embedUrl(v))}" title="Video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+}
 function videoBox(slot, def) {
   const v = videoFor(slot, def);
-  const loaded = S.ui.videoLoaded === `${slot}:${v.id}:${v.start || 0}`;
+  const vkey = `${v.id}:${v.start || 0}:${v.short ? 1 : 0}`;
+  const loaded = S.ui.videoLoaded === `${slot}:${vkey}`;
   let inner;
   if (!navigator.onLine) {
     inner = '<div class="video-off">Video traži internet</div>';
   } else if (loaded) {
-    inner = `<iframe src="${h(embedUrl(v))}" title="Video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen loading="lazy" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+    inner = videoIframe(v);
   } else {
-    inner = `<button class="video-load" data-a="video-load" data-slot="${h(slot)}" data-v="${h(v.id)}:${v.start || 0}">▶ Pusti video</button>`;
+    inner = `<button class="video-load" data-a="video-load" data-slot="${h(slot)}" data-v="${h(vkey)}"><span class="play" aria-hidden="true">▶</span>Pusti video</button>`;
   }
-  return `<div class="video">${inner}</div>
-    <a class="btn ghost small" href="${h(watchUrl(v))}" target="_blank" rel="noopener">Otvori na YouTube</a>`;
+  return `<div class="video-wrap"><div class="video ${v.short ? 'short' : ''}">${inner}</div></div>
+    <a class="btn ghost small yt" href="${h(watchUrl(v))}" target="_blank" rel="noopener">Otvori na YouTube</a>`;
 }
 function exVideo(key) {
   const ex = EXERCISES[key];
-  return videoBox(key, { id: ex.video, start: 0 });
+  return videoBox(key, { id: ex.video, start: 0, short: true });
 }
 function wrVideo(i) {
-  const r = WRESTLING_ROUNDS[i];
-  return videoBox(`W${i + 1}`, { id: r.video, start: r.start });
+  const idx = Math.min(i, WRESTLING_ROUNDS.length - 1);
+  return videoBox(`W${idx + 1}`, { id: WRESTLING_ROUNDS[idx].video, start: 0, short: true });
 }
 
 // ---------- Šećer: zajednički dio ----------
@@ -413,7 +419,8 @@ function renderToday() {
   const now = Date.now();
   const parts = [];
   const nowD = new Date(now);
-  parts.push(`<header class="top"><h1>Danas</h1><span class="muted">${DAYS[nowD.getDay()]}, ${fmtDate(now)}</span></header>`);
+  parts.push(`<header class="today-top"><div class="today-icon" aria-hidden="true">${ICON_DUMBBELL}</div>
+    <div><h1>Danas</h1><span class="today-date">${DAYS[nowD.getDay()]}, ${fmtDate(now)}</span></div></header>`);
 
   if (s) {
     parts.push(`<section class="card hero">
@@ -435,12 +442,16 @@ function renderToday() {
       ${startArea(type, now)}
     </section>`);
   }
+  parts.push(mapCard());
+  if (!s) parts.push(pastMeCard(nextWorkoutType(S.sessions)));
+  parts.push(wrestlingCard());
 
   const wc = weeklyCount(S.sessions, now);
   parts.push(`<section class="card"><h3>Ova sedmica</h3>
     <div class="circles" aria-label="${Math.min(wc, WEEKLY_GOAL)} od ${WEEKLY_GOAL} treninga">
-      ${Array.from({ length: WEEKLY_GOAL }, (_, i) => `<span class="circle ${i < wc ? 'on' : ''}">${i < wc ? '✓' : ''}</span>`).join('')}
-    </div><p class="muted">${Math.min(wc, WEEKLY_GOAL)} od ${WEEKLY_GOAL} treninga</p></section>`);
+      ${Array.from({ length: WEEKLY_GOAL }, (_, i) => `<span class="circle ${i < wc ? 'on' : ''} ${i === wc - 1 && S.ui.justClosed ? 'pop' : ''}">${i < wc ? '✓' : ''}</span>`).join('')}
+    </div><p class="muted">${Math.min(wc, WEEKLY_GOAL)} od ${WEEKLY_GOAL} treninga${S.settings.pause ? ' · Pauza' : ''}</p></section>`);
+  S.ui.justClosed = false;
 
   const todayKey = localDateKey(now);
   if (nowD.getDay() === BODY_PROMPT_DAY && !S.body.some((b) => b.date === todayKey)) {
@@ -456,8 +467,154 @@ function renderToday() {
       <button class="btn ghost" data-a="backup-snooze">Kasnije</button></div></section>`);
   }
 
+  // Podsjetnik i za nove slike (poseban šifrovan backup)
+  const pAdded = S.settings.photosAddedAt || 0;
+  const pBackup = S.settings.photoBackupAt || 0;
+  const pSince = Math.max(S.settings.photosPendingSince || pAdded, pBackup);
+  if (S.vaultRec && pAdded > pBackup && now - pSince >= BACKUP_REMIND_DAYS * DAY && now >= snooze) {
+    parts.push(`<section class="card" id="photo-backup-card"><h3>Backup slika</h3><p>Imaš slike koje nisu u backupu slika.</p>
+      <div class="row"><button class="btn secondary" data-a="photo-backup">Napravi backup slika</button>
+      <button class="btn ghost" data-a="backup-snooze">Kasnije</button></div></section>`);
+  }
+
   parts.push('<div class="unwell-row"><button class="btn unwell" data-a="anytime">Loše mi je</button></div>');
   return parts.join('');
+}
+
+// ---------- Kartice na ekranu Danas ----------
+const ICON_DUMBBELL = '<svg viewBox="0 0 48 48" width="44" height="44"><rect x="4" y="17" width="6" height="14" rx="2" fill="currentColor"/><rect x="10" y="13" width="6" height="22" rx="2" fill="currentColor"/><rect x="16" y="22" width="16" height="4" rx="2" fill="currentColor"/><rect x="32" y="13" width="6" height="22" rx="2" fill="currentColor"/><rect x="38" y="17" width="6" height="14" rx="2" fill="currentColor"/></svg>';
+
+function mapDates() {
+  const [ey, em, ed] = MAP.end;
+  return `${fmtDate(mapStart())} – ${fmtDate(new Date(ey, em - 1, ed).getTime())}`;
+}
+
+function mapCard() {
+  const m = mapState(S.sessions);
+  const center = m.next || m.fields;
+  let from = Math.max(1, center - 3);
+  const to = Math.min(m.fields, from + 6);
+  from = Math.max(1, to - 6);
+  const dots = [];
+  for (let f = from; f <= to; f++) {
+    const cls = f <= m.filled ? 'on' : f === m.next ? 'cur' : '';
+    const stage = (f - 1) % MAP.stageEvery === 0;
+    dots.push(`<span class="mdot ${cls} ${stage ? 'stage' : ''}" title="Polje ${f}">${f <= m.filled ? '✓' : f}</span>`);
+  }
+  return `<section class="card map-card" id="map-card">
+    <div class="card-head"><h3>Put do maja</h3>${S.settings.pause ? '<span class="pill pause">Pauza</span>' : ''}</div>
+    <div class="mini-path" aria-hidden="true">${dots.join('<span class="mline"></span>')}</div>
+    <p class="map-count"><b>Polje ${m.filled} od ${m.fields}</b> · Etapa: ${h(m.stage)}</p>
+    <p class="muted small-t">${mapDates()}</p>
+    <button class="btn secondary" data-a="go" data-r="map">Otvori mapu</button>
+  </section>`;
+}
+
+function goalText(ex, p, target) {
+  if (ex.kind === 'plank') return `${target} s`;
+  const w = (ex.kind === 'single' || ex.kind === 'double') && p.weight > 0 ? `${p.weight} kg × ` : '';
+  if (ex.perSide) return `${w}${target} po ${ex.sideWord}`;
+  if (ex.kind === 'body') return `${target} · ${ex.variants[p.variant || 0]}`;
+  return `${w}${target}`;
+}
+
+function pastMeCard(type) {
+  const anyDone = S.sessions.some((x) => x.status === 'completed');
+  if (!anyDone) {
+    return `<section class="card past-card"><h3>Prošli ja</h3><p class="big-line">Danas pobijedi sebe</p>
+      <p>Prvi trening postavlja tvoj rezultat.</p></section>`;
+  }
+  const light = !!S.settings.light;
+  const rows = WORKOUTS[type].map((k) => {
+    const ex = EXERCISES[k];
+    const p = prog(k);
+    const prev = prevEntry(k);
+    const target = targetFor({ ex, setIndex: 0, prevEntry: prev, weight: p.weight, variant: p.variant, plankUpper: p.plankUpper, light });
+    const last = lastResultText(ex, prev);
+    return `<tr><th scope="row">${h(ex.name)}</th><td>${last ? h(last) : '<span class="muted">prvi put</span>'}</td><td class="goal">${h(goalText(ex, p, target))}</td></tr>`;
+  }).join('');
+  return `<section class="card past-card"><h3>Prošli ja</h3><p class="big-line">Danas pobijedi sebe</p>
+    <table class="goals"><thead><tr><th>Trening ${type}</th><th>Zadnje</th><th>Cilj</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="muted small-t">Cilj za prvu seriju.${light ? ' Lagani trening: cilj isti kao prošli put.' : ''}</p></section>`;
+}
+
+function levelDots(st) {
+  return `<span class="ldots" aria-hidden="true">${Array.from({ length: st.need }, (_, i) => `<span class="ldot ${i < st.done ? 'on' : ''}"></span>`).join('')}</span>`;
+}
+
+function wrestlingCard() {
+  const st = wrestlingLevelState(S.sessions, S.settings);
+  const parts = [`<section class="card wr-card"><div class="card-head"><h3>Hrvački nivo</h3><span class="lvl-badge">N${st.level}</span></div>
+    <p>${h(levelText(st.level))}</p>`];
+  if (S.settings.light) {
+    parts.push(`<p class="lock-line">${h(WRESTLING_LIGHT_TEXT)}</p>`);
+  } else if (st.max) {
+    parts.push(`<p>${levelDots(st)} Najviši nivo.</p>`);
+  } else {
+    parts.push(`<p>${levelDots(st)} <b>${st.done} od ${st.need}</b> do sljedećeg</p>`);
+    if (st.canUp) parts.push(`<button class="btn wr" data-a="level-up">Pređi na N${st.level + 1}</button>`);
+  }
+  if (st.canDown) parts.push(`<button class="btn ghost small" data-a="level-down">Vrati na N${st.level - 1}</button>`);
+  parts.push('</section>');
+  return parts.join('');
+}
+
+// Cijela mapa: vijugava staza od 66 polja
+function mapSvg(m) {
+  const cols = 6;
+  const W = 340;
+  const padX = 34;
+  const rowH = 74;
+  const top = 40;
+  const step = (W - 2 * padX) / (cols - 1);
+  const pts = [];
+  for (let i = 0; i < m.fields; i++) {
+    const r = Math.floor(i / cols);
+    const c = i % cols;
+    const x = padX + (r % 2 ? cols - 1 - c : c) * step;
+    pts.push([x, top + r * rowH]);
+  }
+  const rows = Math.ceil(m.fields / cols);
+  const H = top + (rows - 1) * rowH + 50;
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length; i++) {
+    const [x0, y0] = pts[i - 1];
+    const [x1, y1] = pts[i];
+    if (y0 === y1) d += ` L${x1},${y1}`;
+    else {
+      const bulge = x0 > W / 2 ? 30 : -30;
+      d += ` C${x0 + bulge},${y0} ${x1 + bulge},${y1} ${x1},${y1}`;
+    }
+  }
+  const parts = [`<svg class="map-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Mapa: polje ${m.filled} od ${m.fields}">`,
+    `<path d="${d}" class="map-road"/>`];
+  pts.forEach(([x, y], i) => {
+    const f = i + 1;
+    const cls = f <= m.filled ? 'on' : f === m.next ? 'cur' : '';
+    if ((f - 1) % MAP.stageEvery === 0) {
+      const name = stageOfField(f);
+      const lx = Math.min(Math.max(x, 50), W - 50);
+      parts.push(`<g class="map-stage"><rect x="${lx - 46}" y="${y - 40}" width="92" height="20" rx="10"/><text x="${lx}" y="${y - 26}" text-anchor="middle">${h(name)}</text></g>`);
+    }
+    parts.push(`<g class="map-f ${cls}"><circle cx="${x}" cy="${y}" r="${f === m.fields ? 18 : 15}"/><text x="${x}" y="${y + 5}" text-anchor="middle">${f <= m.filled ? '✓' : f === m.fields ? '🏁' : f}</text></g>`);
+  });
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+function renderMap() {
+  const m = mapState(S.sessions);
+  const pause = !!S.settings.pause;
+  return `<header class="top"><h1>Put do maja</h1><span class="muted">${mapDates()}</span></header>
+    <section class="card"><p class="map-count"><b>Polje ${m.filled} od ${m.fields}</b> · Etapa: ${h(m.stage)}</p>
+    <p class="muted small-t">Svaki završen trening popuni jedno polje. Etapa na svakih ${MAP.stageEvery} polja: ${MAP.stages.map(h).join(', ')}.</p></section>
+    <section class="card map-full">${mapSvg(m)}</section>
+    <section class="card">
+      <button class="toggle ${pause ? 'on' : ''}" data-a="toggle-pause" role="switch" aria-checked="${pause}">
+        <span>Pauza ili lakši period</span><span class="tg">${pause ? 'UKLJUČENO' : 'ISKLJUČENO'}</span></button>
+      <p class="muted">Ništa se ne briše i ne očekuje se trening. Isključi kad nastavljaš.</p>
+    </section>
+    <button class="btn secondary big" data-a="go" data-r="today">Nazad na Danas</button>`;
 }
 
 // Loše mi je van treninga
@@ -578,7 +735,7 @@ function stepper(name, value, label) {
 function ensureInput(s, ex, entry, target) {
   const key = `${s.id}:${s.exIndex}:${entry.key}:${entry.sets.length}`;
   if (!S.ui.input || S.ui.input.key !== key) {
-    S.ui.input = { key, reps: target, left: target, right: target, seconds: target };
+    S.ui.input = { key, target, reps: target, left: target, right: target, seconds: target };
   }
   return S.ui.input;
 }
@@ -655,7 +812,9 @@ function renderExercise(s) {
     }
   }
   if (entry.sets.length) {
-    inp.push(`<ol class="done-sets">${entry.sets.map((st) => `<li>${h(setText(ex, entry, st))}</li>`).join('')}</ol>`);
+    const just = S.ui.justSet;
+    S.ui.justSet = false;
+    inp.push(`<ol class="done-sets">${entry.sets.map((st, i) => `<li class="${just && i === entry.sets.length - 1 ? 'pop' : ''}">${h(setText(ex, entry, st))}${typeof st.target === 'number' && setValue(ex, st) >= st.target ? ' <span class="beat" title="Cilj pobijeđen">✓ cilj</span>' : ''}</li>`).join('')}</ol>`);
   }
   inp.push('<div class="row wrap">');
   if (entry.sets.length) inp.push('<button class="btn ghost small" data-a="fix-last">Ispravi zadnju seriju</button>');
@@ -689,6 +848,11 @@ function renderPreWrestling(s) {
     <div class="end-row"><button class="btn ghost small" data-a="end-no-wrestling">Završi bez hrvanja</button></div>`;
 }
 
+// Nivo hrvanja ovog treninga (stari zapisi: N1)
+function wcfg(s) {
+  if (s && s.wrestling && s.wrestling.startedAt) return levelCfg(s.wrestling.level || 1);
+  return levelCfg(S.settings.wrestlingLevel || 1);
+}
 function wrestlingElapsed(w, now) {
   const end = w.pausedAt || now;
   return Math.max(0, (end - w.startedAt - (w.pausedTotal || 0)) / 1000);
@@ -696,23 +860,24 @@ function wrestlingElapsed(w, now) {
 
 function renderWrestling(s) {
   const w = s.wrestling;
+  const cfg = wcfg(s);
   if (!w || !w.startedAt) {
-    const r = WRESTLING_ROUNDS[0];
+    const r = roundInfo(0);
     return `${workoutHeader(s, 'hrvanje')}
-      <h1>Hrvanje</h1>
-      <p>${WRESTLING.rounds} rundi: ${WRESTLING.workSec / 60} min rada, ${WRESTLING.restSec / 60} min pauze.</p>
+      <h1>Hrvanje <span class="lvl-badge">N${cfg.level}</span></h1>
+      <p>${h(levelText(cfg.level))}</p>
       <section class="card"><h3>Runda 1: ${h(r.name)}</h3><p>${h(r.text)}</p></section>
       ${wrVideo(0)}
       <button class="btn primary big" data-a="wr-start">Počni hrvanje</button>
       ${endRow()}`;
   }
-  const st = wrestlingAt(wrestlingElapsed(w, Date.now()));
-  const showIdx = st.phase === 'rest' ? Math.min(st.round + 1, WRESTLING_ROUNDS.length - 1) : st.round;
-  const r = WRESTLING_ROUNDS[showIdx];
+  const st = wrestlingAt(wrestlingElapsed(w, Date.now()), cfg);
+  const showIdx = st.phase === 'rest' ? st.round + 1 : st.round;
+  const r = roundInfo(showIdx);
   S.ui.wrKey = `${st.round}-${st.phase}`;
-  const label = st.phase === 'work' ? `RUNDA ${st.round + 1}/${WRESTLING.rounds} · RAD` : `PAUZA · sljedeća runda ${st.round + 2}`;
+  const label = st.phase === 'work' ? `RUNDA ${st.round + 1}/${cfg.rounds} · RAD` : `PAUZA · sljedeća runda ${st.round + 2}`;
   return `${workoutHeader(s, 'hrvanje')}
-    <div class="wr-box ${st.phase}">
+    <div class="wr-box ${st.phase}"><div class="wr-lvl">Nivo N${cfg.level}</div>
       <div class="wr-label" id="wr-label">${label}</div>
       <div class="rest-time" id="wr-time">${mmss(st.remaining * 1000)}</div>
       ${w.pausedAt ? '<div class="wr-paused">PAUZIRANO</div>' : ''}
@@ -804,8 +969,27 @@ function renderSummary(s) {
       ${form ? `<div class="muted">Forma: ${form}</div>` : ''}${sugHtml}</li>`;
   });
   parts.push(`<section class="card"><h3>Šta si uradio</h3><ul class="sum-list">${items.join('')}</ul>
-    ${s.wrestling && s.wrestling.roundsDone != null ? `<p><b>Hrvanje:</b> ${s.wrestling.roundsDone} od ${WRESTLING.rounds} rundi</p>` : ''}
+    ${s.wrestling && s.wrestling.roundsDone != null ? `<p><b>Hrvanje N${wcfg(s).level}:</b> ${s.wrestling.roundsDone} od ${wcfg(s).rounds} rundi</p>` : ''}
     </section>`);
+  if (done) {
+    const g = goalsBeaten(s);
+    const recs = s.entries.filter((e) => e.record).map((e) => EXERCISES[e.key].name);
+    const mf = mapFieldFor(S.sessions, s);
+    const sum = [];
+    if (mf) {
+      sum.push(`<div class="field-won" role="status"><span class="fw-dot">${mf.field}</span><div><b>Polje ${mf.field} od ${MAP.fields} popunjeno</b>
+        <div class="muted small-t">Put do maja</div></div></div>`);
+      if (mf.stageDone) sum.push(`<div class="stage-won"><b>Etapa ${h(mf.stageDone)} završena</b></div>`);
+    }
+    sum.push(`<p class="beat-line">Pobijeđeni ciljevi: <b>${g.beaten} od ${g.total}</b></p>`);
+    sum.push(recs.length ? `<p class="rec-line"><span class="rec">REKORD</span> Novi rekordi: <b>${recs.length}</b> · ${recs.map(h).join(', ')}</p>` : '<p class="muted">Novih rekorda danas nema.</p>');
+    if (s.wrestling && s.wrestling.startedAt && !s.light) {
+      const st = wrestlingLevelState(S.sessions, S.settings);
+      sum.push(`<p>Hrvački nivo N${st.level}: ${st.max ? 'najviši nivo' : `${st.done} od ${st.need} do sljedećeg`}</p>`);
+      if (st.canUp) sum.push(`<button class="btn wr" data-a="level-up">Pređi na N${st.level + 1}</button>`);
+    }
+    parts.push(`<section class="card win-card"><h3>Prošli ja</h3>${sum.join('')}</section>`);
+  }
   parts.push(`<section class="card"><h3>Sljedeći put</h3><p>Trening ${next}</p></section>`);
   parts.push(`<section class="card hl"><h3>Podsjetnik</h3><p>${h(SUGAR_TEXT.bedtime)}</p>
     ${nightCheckDue(S.sessions, s) ? `<p><b>${h(SUGAR_TEXT.night)}</b></p>` : ''}</section>`);
@@ -966,10 +1150,11 @@ function finishWrestlingRounds(s) {
   const w = s.wrestling;
   if (!w || !w.startedAt) return;
   const el = wrestlingElapsed(w, Date.now());
-  const st = wrestlingAt(el);
+  const cfg = wcfg(s);
+  const st = wrestlingAt(el, cfg);
   // runda se računa ako je rad te runde završen
   let done;
-  if (st.phase === 'done') done = WRESTLING.rounds;
+  if (st.phase === 'done') done = cfg.rounds;
   else if (st.phase === 'rest') done = st.round + 1;
   else done = st.round;
   w.roundsDone = done;
@@ -1017,7 +1202,9 @@ async function setDone() {
   else if (ex.perSide) set = { left: inp.left, right: inp.right };
   else set = { reps: inp.reps };
   set.ts = Date.now();
+  if (typeof inp.target === 'number') set.target = inp.target;
   if (ex.kind === 'single' || ex.kind === 'double') set.weight = entry.weight;
+  S.ui.justSet = true;
   entry.sets.push(set);
   const lastSetOfEx = entry.sets.length >= s.setsPlanned;
   if (lastSetOfEx) entry.awaitingForm = true;
@@ -1105,7 +1292,7 @@ function tick() {
   }
   if (s.phase === 'wrestling' && s.wrestling && s.wrestling.startedAt && !(s.unwell && s.unwell.open)) {
     const el = wrestlingElapsed(s.wrestling, now);
-    const st = wrestlingAt(el);
+    const st = wrestlingAt(el, wcfg(s));
     const key = `${st.round}-${st.phase}`;
     if (st.phase === 'done') {
       beep(660, 0.6, 2);
@@ -1201,6 +1388,20 @@ function exerciseSeries(key) {
   return pts;
 }
 
+const FORM_CHIP = { clean: ['Č', 'Čista'], ok: ['M', 'Može bolje'], bad: ['L', 'Loša'] };
+function formCard() {
+  const rows = Object.keys(EXERCISES).map((k) => {
+    const list = formHistory(S.sessions, k, 10);
+    const chips = list.length
+      ? list.map((f) => `<span class="fchip ${f.form}" title="${fmtDate(f.ts)}: ${FORM_CHIP[f.form][1]}">${FORM_CHIP[f.form][0]}</span>`).join('')
+      : '<span class="muted small-t">još nema</span>';
+    return `<li><div class="fname">${h(EXERCISES[k].name)}</div><div class="fchips" aria-label="${list.map((f) => FORM_CHIP[f.form][1]).join(', ') || 'još nema'}">${chips}</div></li>`;
+  }).join('');
+  return `<section class="card" id="form-card"><h3>Ocjena forme (zadnjih 10)</h3>
+    <p class="muted small-t">Od starije prema novijoj. <span class="fchip clean">Č</span> čista · <span class="fchip ok">M</span> može bolje · <span class="fchip bad">L</span> loša</p>
+    <ul class="flist">${rows}</ul></section>`;
+}
+
 function renderProgress() {
   const tab = S.ui.progTab || 'charts';
   const parts = [`<header class="top"><h1>Napredak</h1></header>
@@ -1220,6 +1421,7 @@ function renderProgress() {
       ${weighted ? `<h4>Težina (kg)</h4>${chart(pts.map((p) => ({ x: p.x, y: p.w })), 'kg')}` : ''}
       <h4>${ex.kind === 'plank' ? 'Najduže (s)' : 'Najbolja serija (ponavljanja)'}</h4>${chart(pts.map((p) => ({ x: p.x, y: p.y })), ex.kind === 'plank' ? 's' : 'pon.')}
     </section>`);
+    parts.push(formCard());
   } else {
     const items = [];
     S.sessions.filter((s) => s.closed).forEach((s) => items.push({ ts: s.startedAt, html: `<b>Trening ${s.type}</b> · ${s.status === 'completed' ? 'završen' : 'prekinut'}${s.light ? ' · lagani' : ''}
@@ -1281,8 +1483,8 @@ function renderEditSession(id) {
 function renderSettings() {
   const light = !!S.settings.light;
   const vids = S.settings.videos || {};
-  const slots = [...WORKOUTS.A, ...WORKOUTS.B].map((k) => ({ slot: k, name: EXERCISES[k].name, def: { id: EXERCISES[k].video, start: 0 } }))
-    .concat(WRESTLING_ROUNDS.map((r, i) => ({ slot: `W${i + 1}`, name: `Hrvanje ${i + 1}: ${r.name}`, def: { id: r.video, start: r.start } })));
+  const slots = [...WORKOUTS.A, ...WORKOUTS.B].map((k) => ({ slot: k, name: EXERCISES[k].name, def: { id: EXERCISES[k].video, start: 0, short: true } }))
+    .concat(WRESTLING_ROUNDS.map((r, i) => ({ slot: `W${i + 1}`, name: `Hrvanje ${i + 1}: ${r.name}`, def: { id: r.video, start: 0, short: true } })));
   return `<header class="top"><h1>Podešavanja</h1></header>
     <section class="card">
       <button class="toggle ${light ? 'on' : ''}" data-a="toggle-light" role="switch" aria-checked="${light}">
@@ -1367,14 +1569,35 @@ function lockPhotos() {
   return was;
 }
 
+// Kamera ili galerija otvorena: slike ostaju otključane do 2 minute u pozadini (stvarno vrijeme).
+const PICK_GRACE_MS = 2 * 60 * 1000;
+const PICK_WAIT_MS = 4000;
+function stopPicking(lock) {
+  S.picking = false;
+  S.pickHiddenAt = null;
+  if (lock && S.pkey) lockPhotos();
+  if (S.route === 'photos') render();
+}
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && S.pkey && !S.picking) {
-    lockPhotos();
-    if (S.route === 'photos') render();
+  if (document.visibilityState === 'hidden') {
+    if (S.picking) {
+      S.pickHiddenAt = Date.now();
+    } else if (S.pkey) {
+      lockPhotos();
+      if (S.route === 'photos') render();
+    }
+    return;
   }
-  if (document.visibilityState === 'visible' && S.picking) {
-    // Povratak iz kamere ili galerije: čekamo fajl. Ako ga nema, prestajemo čekati.
-    setTimeout(() => { if (S.picking && !S.processing) S.picking = false; }, 4000);
+  if (S.picking) {
+    if (S.pickHiddenAt && Date.now() - S.pickHiddenAt >= PICK_GRACE_MS && S.pkey) {
+      lockPhotos();
+      if (S.route === 'photos') render();
+    }
+    // Povratak bez slike: zaključaj.
+    const started = S.pickStartedAt;
+    setTimeout(() => {
+      if (S.picking && !S.processing && S.pickStartedAt === started) stopPicking(true);
+    }, PICK_WAIT_MS);
   }
 });
 
@@ -1387,6 +1610,7 @@ function plural(n, one, few, many) {
   return many;
 }
 function fmtMB(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${formatDecimal(bytes / (1024 * 1024))} MB`;
 }
 function weeksBetween(a, b) {
@@ -1401,6 +1625,7 @@ function photoMsg() {
 
 function renderPhotos() {
   const sub = S.routeArg || '';
+  if (S.ui.photoImport) return renderPhotoImport();
   if (!S.vaultRec) return renderPhotoSetup();
   if (!S.pkey) return renderPhotoLocked();
   if (sub.startsWith('view:')) return renderPhotoView(sub.slice(5));
@@ -1428,8 +1653,28 @@ function renderPhotoSetup() {
     ${importPhotosButton()}`;
 }
 
+function pendingNote() {
+  if (!S.pending) return '';
+  return `<div class="alert info" id="pending-note"><b>Slika čeka</b><p>Upiši šifru da je sačuvaš. Do tada je samo u memoriji.</p></div>`;
+}
+
+function renderPhotoImport() {
+  const imp = S.ui.photoImport;
+  return `<header class="top"><h1>Uvoz slika</h1></header>
+    <section class="card">
+      <p>Fajl: ${h(imp.name)} · ${imp.parsed.photos.length} ${plural(imp.parsed.photos.length, 'slika', 'slike', 'slika')}</p>
+      <p class="muted">Upiši šifru koja je važila kad je backup napravljen. Dok provjera ne uspije, postojeće slike se ne diraju.</p>
+      <label class="lbl" for="pw-import">Šifra ovog fajla</label>
+      <input id="pw-import" class="txt pw" type="password" autocomplete="off">
+      <div id="pw-msg">${photoMsg()}</div>
+    </section>
+    <button class="btn primary big" data-p="import-go">Provjeri i uvezi</button>
+    <button class="btn ghost" data-p="import-cancel">Odustani</button>`;
+}
+
 function renderPhotoLocked() {
   return `<header class="top"><h1>Slike</h1></header>
+    ${pendingNote()}
     <section class="card">
       <p>Odjeljak je zaključan.</p>
       <label class="lbl" for="pw-unlock">Šifra</label>
@@ -1462,6 +1707,7 @@ function renderPhotoMain() {
       <div class="row"><button class="btn primary" data-p="offer-yes" data-l="${offer}">Uporedi</button>
       <button class="btn ghost" data-p="offer-no">Kasnije</button></div></section>`);
   }
+  if (S.pending) parts.push(pendingCard());
   parts.push(`<section class="card"><h3>Dodaj sliku</h3>
     <div class="seg">${Object.entries(PHOTO_LABELS).map(([k, v]) => `<button class="seg-b ${k === label ? 'on' : ''}" data-p="label" data-l="${k}" aria-pressed="${k === label}">${v}</button>`).join('')}</div>
     <label class="btn primary big file-pick">Slikaj<input type="file" accept="image/*" capture="environment" data-photo-input="camera" hidden></label>
@@ -1493,7 +1739,32 @@ function renderPhotoView(id) {
   if (!p) return renderPhotoMain();
   return `<header class="top"><h1>${h(PHOTO_LABELS[p.label] || '')}</h1><span class="muted">${fmtDate(p.ts)}</span></header>
     <div class="photo-full"><img data-full="${p.id}" alt="Slika ${fmtDate(p.ts)}"></div>
+    <button class="btn unwell" data-p="del-one" data-id="${p.id}" style="width:100%;margin-top:6px">Obriši ovu sliku</button>
     <button class="btn secondary big" data-p="back">Nazad</button>`;
+}
+
+function todayInput() {
+  return localDateKey(Date.now());
+}
+function pendingCard() {
+  const p = S.pending;
+  if (!p.url) p.url = URL.createObjectURL(new Blob([p.thumb], { type: 'image/jpeg' }));
+  const gallery = p.source === 'gallery';
+  return `<section class="card hl" id="pending-card"><h3>Nova slika · ${h(PHOTO_LABELS[p.label])}</h3>
+    <img class="pending-img" src="${p.url}" alt="Nova slika">
+    ${gallery ? `<label class="lbl" for="photo-date">Datum slike</label>
+    <input id="photo-date" class="txt" type="date" value="${todayInput()}" max="${todayInput()}">` : ''}
+    <div id="pending-msg"></div>
+    <div class="row"><button class="btn primary" data-p="pending-save">Sačuvaj sliku</button>
+    <button class="btn ghost" data-p="pending-drop">Odbaci</button></div></section>`;
+}
+function dropPending() {
+  const p = S.pending;
+  if (!p) return;
+  if (p.url) URL.revokeObjectURL(p.url);
+  p.full.fill(0);
+  p.thumb.fill(0);
+  S.pending = null;
 }
 
 function renderPhotoCompare() {
@@ -1579,11 +1850,10 @@ function isQuota(e) {
 }
 
 async function addPhoto(file, source) {
-  const key = S.pkey;
-  if (!key || !file) { S.picking = false; return; }
+  if (!file) { stopPicking(true); return; }
   S.processing = true;
   setPhotoMsg('info', ['Obrađujem sliku…']);
-  render();
+  if (S.route === 'photos') render();
   const label = S.ui.plabel || 'front';
   try {
     let img;
@@ -1591,26 +1861,43 @@ async function addPhoto(file, source) {
       setPhotoMsg('warn', ['Ovu sliku ne mogu otvoriti. Probaj drugu.'], 'Slika nije sačuvana.');
       return;
     }
-    const f = await encryptBytes(key, img.full);
-    const t = await encryptBytes(key, img.thumb);
-    img.full.fill(0);
-    img.thumb.fill(0);
-    const rec = { id: newId(), ts: Date.now(), label, w: img.w, h: img.h, iv: f.iv, data: f.data, tIv: t.iv, thumb: t.data };
-    try {
-      await db.put('photos', rec);
-    } catch (e) {
-      setPhotoMsg('danger', [isQuota(e) ? 'Nema dovoljno mjesta na telefonu. Postojeće slike i podaci su sačuvani.' : 'Greška pri čuvanju. Postojeće slike su sačuvane.'], 'Slika nije sačuvana.');
-      return;
-    }
-    if (S.pkey === key) S.photos.push(rec);
-    const lines = ['Slika je sačuvana.'];
-    if (source === 'camera') lines.push('Provjeri je li slika ostala i u galeriji.');
-    setPhotoMsg('ok', lines);
+    dropPending();
+    // Slika je samo u memoriji dok se ne šifruje i sačuva.
+    S.pending = { full: img.full, thumb: img.thumb, w: img.w, h: img.h, label, source, ts: Date.now() };
+    if (source === 'camera' && S.pkey) await savePending(Date.now());
+    else if (S.pkey) setPhotoMsg('info', ['Izaberi datum slike i sačuvaj.']);
+    else S.ui.photoMsg = null;
   } finally {
     S.processing = false;
     S.picking = false;
+    S.pickHiddenAt = null;
     if (S.route === 'photos') render();
   }
+}
+
+async function savePending(ts) {
+  const key = S.pkey;
+  const p = S.pending;
+  if (!key || !p) return false;
+  const f = await encryptBytes(key, p.full);
+  const t = await encryptBytes(key, p.thumb);
+  const now = Date.now();
+  const rec = { id: newId(), ts, addedAt: now, label: p.label, w: p.w, h: p.h, iv: f.iv, data: f.data, tIv: t.iv, thumb: t.data };
+  try {
+    await db.put('photos', rec);
+  } catch (e) {
+    setPhotoMsg('danger', [isQuota(e) ? 'Nema dovoljno mjesta na telefonu. Postojeće slike i podaci su sačuvani.' : 'Greška pri čuvanju. Postojeće slike su sačuvane.'], 'Slika nije sačuvana.');
+    return false;
+  }
+  const source = p.source;
+  dropPending();
+  if (S.pkey === key) S.photos.push(rec);
+  if (!S.settings.photosAddedAt || (S.settings.photoBackupAt || 0) >= S.settings.photosAddedAt) await setSetting('photosPendingSince', now);
+  await setSetting('photosAddedAt', now);
+  const lines = ['Slika je sačuvana.'];
+  if (source === 'camera') lines.push('Provjeri je li slika ostala i u galeriji.');
+  setPhotoMsg('ok', lines);
+  return true;
 }
 
 async function exportPhotos() {
@@ -1618,10 +1905,12 @@ async function exportPhotos() {
   const rec = await db.get('vault', 'main');
   if (!rec) return;
   download(`my-training-slike-${localDateKey(Date.now())}.json`, buildPhotoBackup(rec, photos), 'application/json');
+  await setSetting('photoBackupAt', Date.now());
   setPhotoMsg('ok', ['Backup slika je izvezen. Slike u njemu su šifrovane.']);
   render();
 }
 
+// Uvoz backupa slika: prvo šifra tog fajla i provjera. Postojeće slike se ne diraju dok to ne uspije.
 async function importPhotos(file) {
   const text = await file.text();
   let parsed;
@@ -1629,20 +1918,56 @@ async function importPhotos(file) {
     await modal({ title: 'Uvoz nije moguć', text: e.message, buttons: [{ label: 'U redu', value: true, cls: 'primary' }] });
     return;
   }
+  S.ui.photoImport = { parsed, name: file.name || 'backup' };
+  S.ui.photoMsg = null;
+  go('photos', 'import');
+}
+
+async function importPhotosGo(el) {
+  const imp = S.ui.photoImport;
+  if (!imp) return;
+  const pw = pwValue('pw-import');
+  el.disabled = true;
+  el.textContent = 'Provjeravam…';
+  let key;
+  try {
+    key = await unlockVault(imp.parsed.record, pw);
+  } catch {
+    clearPw();
+    setPhotoMsg('warn', ['Pogrešna šifra za ovaj fajl. Postojeće slike nisu dirane.']);
+    render();
+    return;
+  }
+  clearPw();
+  // Provjeri da se svaka slika može otvoriti.
+  try {
+    for (const ph of imp.parsed.photos) {
+      const t = await decryptBytes(key, ph.tIv, ph.thumb);
+      t.fill(0);
+    }
+  } catch {
+    setPhotoMsg('danger', ['Fajl je oštećen. Postojeće slike nisu dirane.'], 'Uvoz nije moguć.');
+    render();
+    return;
+  }
   const hasExisting = !!(await db.get('vault', 'main')) || (await db.all('photos')).length > 0;
   if (hasExisting) {
-    const ok = await confirmBox('Uvoz slika ZAMJENJUJE sve postojeće slike i šifru. Poslije uvoza važi šifra iz vremena izvoza. Nastaviti?', 'Da, zamijeni', 'Odustani');
-    if (!ok) return;
+    const ok = await confirmBox('Šifra je tačna. Uvoz ZAMJENJUJE sve postojeće slike i šifru. Poslije uvoza važi šifra ovog fajla. Nastaviti?', 'Da, zamijeni', 'Odustani');
+    if (!ok) { S.ui.photoImport = null; S.ui.photoMsg = null; go('photos'); return; }
   }
   try {
-    await replacePhotos(parsed.record, parsed.photos);
+    await replacePhotos(imp.parsed.record, imp.parsed.photos);
   } catch (e) {
-    await modal({ title: 'Uvoz nije uspio', text: isQuota(e) ? 'Nema dovoljno mjesta na telefonu. Postojeće slike su ostale.' : 'Greška pri uvozu. Postojeće slike su ostale.', buttons: [{ label: 'U redu', value: true, cls: 'primary' }] });
+    setPhotoMsg('danger', [isQuota(e) ? 'Nema dovoljno mjesta na telefonu. Postojeće slike su ostale.' : 'Greška pri uvozu. Postojeće slike su ostale.'], 'Uvoz nije uspio.');
+    render();
     return;
   }
   lockPhotos();
-  S.vaultRec = parsed.record;
-  setPhotoMsg('ok', [`Uvezeno slika: ${parsed.photos.length}. Otključaj šifrom iz vremena izvoza.`]);
+  S.ui.photoImport = null;
+  S.vaultRec = imp.parsed.record;
+  S.pkey = key;
+  await loadPhotos();
+  setPhotoMsg('ok', [`Uvezeno slika: ${imp.parsed.photos.length}. Važi šifra ovog fajla.`]);
   go('photos');
 }
 
@@ -1655,7 +1980,12 @@ function clearPw() {
 }
 
 document.addEventListener('click', async (ev) => {
-  if (ev.target.closest('label.file-pick')) { S.picking = true; return; }
+  if (ev.target.closest('label.file-pick')) {
+    S.picking = true;
+    S.pickStartedAt = Date.now();
+    S.pickHiddenAt = null;
+    return;
+  }
   const el = ev.target.closest('[data-p]');
   if (!el || el.disabled) return;
   const a = el.dataset.p;
@@ -1681,6 +2011,8 @@ document.addEventListener('click', async (ev) => {
         S.pkey = await unlockVault(S.vaultRec, pw);
         await loadPhotos();
         S.ui.photoMsg = null;
+        if (S.pending && S.pending.source === 'camera') await savePending(S.pending.ts);
+        else if (S.pending) setPhotoMsg('info', ['Izaberi datum slike i sačuvaj.']);
       } catch {
         setPhotoMsg('warn', ['Pogrešna šifra.']);
       }
@@ -1743,6 +2075,48 @@ document.addEventListener('click', async (ev) => {
     case 'export':
       await exportPhotos();
       break;
+    case 'import-go':
+      await importPhotosGo(el);
+      break;
+    case 'import-cancel':
+      S.ui.photoImport = null;
+      S.ui.photoMsg = null;
+      go('photos');
+      break;
+    case 'pending-save': {
+      const p = S.pending;
+      if (!p) break;
+      let ts = p.ts;
+      const d = document.getElementById('photo-date');
+      if (d) {
+        if (!d.value) { document.getElementById('pending-msg').innerHTML = '<div class="alert warn">Izaberi datum.</div>'; break; }
+        const [y, m, dd] = d.value.split('-').map(Number);
+        const day = new Date(y, m - 1, dd).getTime();
+        if (!(day <= Date.now())) { document.getElementById('pending-msg').innerHTML = '<div class="alert warn">Datum ne može biti u budućnosti.</div>'; break; }
+        ts = localDateKey(day) === localDateKey(Date.now()) ? Date.now() : day + 12 * 3600 * 1000;
+      }
+      el.disabled = true;
+      await savePending(ts);
+      render();
+      break;
+    }
+    case 'pending-drop':
+      dropPending();
+      S.ui.photoMsg = null;
+      render();
+      break;
+    case 'del-one': {
+      const ok = await confirmBox('Obrisati ovu sliku? Ne može se vratiti, osim iz backupa slika.', 'Da, obriši', 'Odustani');
+      if (!ok) break;
+      await db.del('photos', el.dataset.id);
+      S.photos = S.photos.filter((x) => x.id !== el.dataset.id);
+      revokePhotoUrls();
+      setPhotoMsg('ok', ['Slika je obrisana.']);
+      navStack.length = 0;
+      navStack.push({ route: 'today', arg: null, inWorkout: false });
+      go('photos', null, { fromBack: true });
+      break;
+    }
     case 'wipe': {
       const one = await modal({ title: 'Obriši sve slike i šifru', text: 'Ovo briše SVE slike i šifru s ovog telefona. Slike se ne mogu vratiti, osim iz backupa slika.', buttons: [{ label: 'Nastavi', value: true, cls: 'unwell' }, { label: 'Odustani', value: false, cls: 'secondary' }] });
       if (!one) break;
@@ -1750,7 +2124,9 @@ document.addEventListener('click', async (ev) => {
       if (!two) break;
       await replacePhotos(null, []);
       lockPhotos();
+      dropPending();
       S.vaultRec = null;
+      await setSetting('photosAddedAt', 0);
       setPhotoMsg('ok', ['Sve slike i šifra su obrisani.']);
       go('photos');
       break;
@@ -1762,12 +2138,6 @@ document.addEventListener('click', async (ev) => {
 
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
-  if (t.dataset && t.dataset.photoInput) {
-    const f = t.files && t.files[0];
-    const src = t.dataset.photoInput;
-    t.value = '';
-    await addPhoto(f, src);
-  }
   if (t.id === 'photo-import' && t.files && t.files[0]) {
     const f = t.files[0];
     t.value = '';
@@ -1779,7 +2149,21 @@ document.addEventListener('change', async (ev) => {
     render();
   }
 });
-document.addEventListener('cancel', (ev) => { if (ev.target && ev.target.dataset && ev.target.dataset.photoInput) S.picking = false; }, true);
+// Slušaoci su na samom polju: slika iz kamere stiže i ako je ekran u međuvremenu zaključan
+// i polje više nije na ekranu.
+function bindPhotoInputs() {
+  document.querySelectorAll('input[data-photo-input]').forEach((inp) => {
+    if (inp.bound) return;
+    inp.bound = true;
+    inp.addEventListener('change', async () => {
+      const f = inp.files && inp.files[0];
+      const src = inp.dataset.photoInput;
+      inp.value = '';
+      await addPhoto(f, src);
+    });
+    inp.addEventListener('cancel', () => stopPicking(true));
+  });
+}
 document.addEventListener('input', (ev) => {
   if (ev.target.id === 'cmp-range') {
     const v = +ev.target.value;
@@ -1881,8 +2265,8 @@ document.addEventListener('click', async (ev) => {
       S.ui.videoLoaded = `${el.dataset.slot}:${el.dataset.v}`;
       {
         const box = el.closest('.video');
-        const [id, start] = el.dataset.v.split(':');
-        box.innerHTML = `<iframe src="${h(embedUrl({ id, start: +start }))}" title="Video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+        const [id, start, short] = el.dataset.v.split(':');
+        box.innerHTML = videoIframe({ id, start: +start, short: short === '1' });
       }
       break;
     case 'step': {
@@ -1991,7 +2375,7 @@ document.addEventListener('click', async (ev) => {
       render();
       break;
     case 'wr-start':
-      s.wrestling = { startedAt: Date.now(), pausedTotal: 0 };
+      s.wrestling = { startedAt: Date.now(), pausedTotal: 0, level: S.settings.wrestlingLevel || 1 };
       S.ui.warnKey = null;
       beep(1000, 0.4, 2);
       vibrate([400, 150, 400]);
@@ -2060,7 +2444,7 @@ document.addEventListener('click', async (ev) => {
       s.closed = true;
       await saveSession(s);
       S.inWorkout = false;
-      S.ui = {};
+      S.ui = { justClosed: s.status === 'completed' };
       go(el.dataset.photo ? 'photos' : 'today');
       break;
     case 'prog-tab':
@@ -2148,6 +2532,21 @@ document.addEventListener('click', async (ev) => {
       go('progress');
       break;
     }
+    case 'toggle-pause':
+      await setSetting('pause', !S.settings.pause);
+      render();
+      break;
+    case 'level-up':
+    case 'level-down': {
+      const cur = S.settings.wrestlingLevel || 1;
+      const to = a === 'level-up' ? cur + 1 : cur - 1;
+      const ok = await confirmBox(`Hrvanje: pređi na nivo N${to}? ${levelText(to)}.`, `Da, N${to}`, 'Ne');
+      if (!ok) break;
+      await setSetting('wrestlingLevel', to);
+      await setSetting('wrestlingLevelSince', Date.now());
+      render();
+      break;
+    }
     case 'toggle-light':
       await setSetting('light', !S.settings.light);
       render();
@@ -2172,6 +2571,11 @@ document.addEventListener('click', async (ev) => {
     }
     case 'export-json':
       await exportJson();
+      break;
+    case 'photo-backup':
+      await exportPhotos();
+      S.ui.photoMsg = null;
+      render();
       break;
     case 'export-csv':
       download(`secer-${localDateKey(Date.now())}.csv`, sugarCsv(S.measurements, S.sessions), 'text/csv');
