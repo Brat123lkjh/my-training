@@ -100,6 +100,35 @@ export function updateGate(gate, measurement) {
   return g;
 }
 
+// ---------- Zabrana novog treninga (računa se iz sačuvanih mjerenja) ----------
+// Konteksti "u toku treninga": nisko ovdje = tog dana nema novog treninga.
+export const DAY_BLOCK_CONTEXTS = ['pre', 'unwell', 'preWrestling', 'followup'];
+
+// Vraća null (može), { type: 'lowToday' } ili { type: 'wait', until, needMeasure }
+export function trainingBlock(measurements, now) {
+  const today = startOfDay(now);
+  const lowToday = measurements.some((m) => DAY_BLOCK_CONTEXTS.includes(m.context)
+    && m.value < SUGAR.LOW && startOfDay(m.ts) === today);
+  if (lowToday) return { type: 'lowToday' };
+  const sorted = [...measurements].sort((a, b) => a.ts - b.ts);
+  let idx = -1;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (sorted[i].value < SUGAR.CAUTION) { idx = i; break; }
+  }
+  if (idx === -1) return null;
+  const until = sorted[idx].ts + SUGAR.WAIT_MINUTES * 60 * 1000;
+  const okAfter = sorted.slice(idx + 1).some((m) => m.value >= SUGAR.CAUTION && m.value <= SUGAR.HIGH);
+  if (okAfter && now >= until) return null;
+  return { type: 'wait', until, needMeasure: !okAfter };
+}
+
+// Kraj čekanja od 15 min poslije zadnjeg mjerenja ispod 5 (za zvuk i vibraciju)
+export function lastLowWaitUntil(measurements) {
+  let last = null;
+  for (const m of measurements) if (m.value < SUGAR.CAUTION && (!last || m.ts > last.ts)) last = m;
+  return last ? last.ts + SUGAR.WAIT_MINUTES * 60 * 1000 : null;
+}
+
 // ---------- Datumi ----------
 export function localDateKey(ts) {
   const d = new Date(ts);
@@ -387,6 +416,7 @@ export const CONTEXT_LABELS = {
   unwell: 'Loše mi je (trening)',
   anytime: 'Loše mi je',
   followup: 'Ponovno mjerenje',
+  recheck: 'Mjerenje prije novog treninga',
 };
 
 function csvCell(s) {

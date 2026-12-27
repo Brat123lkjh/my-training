@@ -7,7 +7,7 @@ import {
   parseDecimal, formatDecimal, evaluateSugar, isSecondLow, updateGate, gateCanContinue,
   nextWorkoutType, setsPerExercise, trainedRecently, isCompleted, weeklyCount, nightCheckDue,
   weightList, platesText, targetFor, suggestionFor, isRecord, upperFor, setValue,
-  wrestlingAt, parseVideo, embedUrl, watchUrl, buildBackup, parseBackup, sugarCsv, localDateKey,
+  wrestlingAt, trainingBlock, lastLowWaitUntil, parseVideo, embedUrl, watchUrl, buildBackup, parseBackup, sugarCsv, localDateKey,
 } from './logic.js';
 import { db, newId } from './db.js';
 
@@ -122,6 +122,38 @@ function beep(freq = 880, dur = 0.25, times = 1) {
   }
 }
 document.addEventListener('pointerdown', initAudio, { capture: true });
+
+function vibrate(pattern) {
+  try { if (navigator.vibrate) navigator.vibrate(pattern); } catch { /* nije podržano */ }
+}
+
+// Kraj čekanja od 15 min: zvuk i vibracija (jednom po tajmeru)
+const firedWaits = new Set();
+function waitTimers() {
+  const out = [];
+  const s = activeSession();
+  if (s) {
+    for (const g of Object.values(s.gates || {})) if (g && g.waitUntil) out.push(g.waitUntil);
+    if (s.unwell && s.unwell.gate && s.unwell.gate.waitUntil) out.push(s.unwell.gate.waitUntil);
+  }
+  if (S.ui.anytime && S.ui.anytime.gate && S.ui.anytime.gate.waitUntil) out.push(S.ui.anytime.gate.waitUntil);
+  const u = lastLowWaitUntil(S.measurements);
+  if (u) out.push(u);
+  return out;
+}
+function checkWaitAlarms(now) {
+  for (const until of waitTimers()) {
+    if (firedWaits.has(until)) continue;
+    if (now >= until) {
+      firedWaits.add(until);
+      if (now - until < 60000) {
+        beep(880, 0.5, 4);
+        vibrate([600, 200, 600, 200, 600]);
+        if (S.route === 'today' && !document.querySelector('input:focus')) render();
+      }
+    }
+  }
+}
 
 let wakeLock = null;
 async function updateWakeLock() {
@@ -267,7 +299,8 @@ function sugarInput(ctx, label = 'Šećer (mmol/L)') {
 function waitLine(gate) {
   if (!gate || !gate.waitUntil || Date.now() >= gate.waitUntil) return gate && gate.waitUntil ? '<p class="muted">15 min je prošlo. Izmjeri ponovo.</p>' : '';
   return `<p class="timer-line">Novo mjerenje za <b data-until="${gate.waitUntil}">${mmss(gate.waitUntil - Date.now())}</b></p>
-    <p class="muted">Možeš upisati i ranije.</p>`;
+    <p class="muted">Možeš upisati i ranije.</p>
+    <p class="alarm-note">${h(SUGAR_TEXT.alarm)}</p>`;
 }
 
 async function saveMeasurement(value, ctx, sessionId) {
@@ -290,6 +323,22 @@ function nextTrainingDayText(now) {
     if (TRAINING_DAYS.includes(x.getDay())) return `Danas je dan odmora. Sljedeći trening: ${DAYS[x.getDay()]}.`;
   }
   return '';
+}
+
+// Dugme za početak ili zabrana zbog šećera
+function startArea(type, now) {
+  const block = trainingBlock(S.measurements, now);
+  if (!block) return `<button class="btn primary big" data-a="start">Počni trening ${type}</button>`;
+  if (block.type === 'lowToday') {
+    return `<div class="alert danger" id="block-low" role="status"><b>NIZAK ŠEĆER</b><p>${h(SUGAR_TEXT.lowTodayBlock)}</p></div>`;
+  }
+  const r = S.ui.recheck;
+  const waiting = now < block.until;
+  return `<div class="alert warn" id="block-wait" role="status"><b>ČEKANJE</b><p>${h(SUGAR_TEXT.waitBlock)}</p>
+    ${waiting ? `<p class="timer-line">Još <span class="t-strong" data-until="${block.until}">${mmss(block.until - now)}</span></p>
+      <p class="alarm-note">${h(SUGAR_TEXT.alarm)}</p>` : ''}
+    ${!block.needMeasure && waiting ? '<p>Novo mjerenje je dobro. Sačekaj da prođe vrijeme.</p>' : ''}</div>
+    ${block.needMeasure ? `${sugarInput('recheck', 'Novo mjerenje (mmol/L)')}${r ? sugarResult(r) : ''}` : ''}`;
 }
 
 function renderToday() {
@@ -317,7 +366,7 @@ function renderToday() {
       <p>${WORKOUTS[type].map((k) => h(EXERCISES[k].name)).join(' · ')}</p>
       <p class="muted">${sets} ${sets === 1 ? 'serija' : 'serije'} po vježbi${light ? ' · Lagani trening: bez hrvanja' : ' · Hrvanje na kraju'}</p>
       ${warn ? '<div class="alert warn"><b>Pažnja:</b> Trenirao si juče ili danas. Nisi imao dan odmora.</div>' : ''}
-      <button class="btn primary big" data-a="start">Počni trening ${type}</button>
+      ${startArea(type, now)}
     </section>`);
   }
 
@@ -701,6 +750,8 @@ function renderSummary(s) {
 // ---------- Akcije treninga ----------
 async function startWorkout() {
   const now = Date.now();
+  if (trainingBlock(S.measurements, now) || activeSession()) { render(); return; }
+  S.ui.recheck = null;
   const type = nextWorkoutType(S.sessions);
   const light = !!S.settings.light;
   const s = {
@@ -773,6 +824,12 @@ async function handleSugarSave(ctx) {
     return;
   }
   S.ui.sugarErr = null;
+  if (ctx === 'recheck') {
+    const { res } = await saveMeasurement(raw, 'recheck', null);
+    S.ui.recheck = res;
+    render();
+    return;
+  }
   if (ctx === 'anytime') {
     const { res, m } = await saveMeasurement(raw, 'anytime', null);
     S.ui.anytime = S.ui.anytime || {};
@@ -961,6 +1018,7 @@ function tick() {
       beep(1000, 0.3, 2);
     }
   });
+  checkWaitAlarms(now);
   const s = activeSession();
   if (!s) return;
   document.querySelectorAll('[data-gate]').forEach((el) => {
@@ -971,7 +1029,7 @@ function tick() {
   if (s.rest && s.rest.pausedRemaining == null && now >= s.rest.endsAt) {
     const late = now - s.rest.endsAt;
     s.rest = null;
-    if (late < 5000) beep(880, 0.35, 3);
+    if (late < 5000) { beep(880, 0.35, 3); vibrate([300, 150, 300]); }
     const b = document.getElementById('rest-banner');
     if (b) b.remove();
     saveSession(s);
@@ -982,11 +1040,13 @@ function tick() {
     const key = `${st.round}-${st.phase}`;
     if (st.phase === 'done') {
       beep(660, 0.6, 2);
+      vibrate([400, 150, 400]);
       wrestlingDone(s);
       return;
     }
     if (S.route === 'today' && S.inWorkout && S.ui.wrKey && S.ui.wrKey !== key) {
       if (st.phase === 'work') beep(1000, 0.4, 2); else beep(660, 0.6, 1);
+      vibrate([400, 150, 400]);
       render();
       return;
     }
@@ -1414,6 +1474,7 @@ document.addEventListener('click', async (ev) => {
       s.wrestling = { startedAt: Date.now(), pausedTotal: 0 };
       S.ui.warnKey = null;
       beep(1000, 0.4, 2);
+      vibrate([400, 150, 400]);
       await saveSession(s);
       render();
       break;

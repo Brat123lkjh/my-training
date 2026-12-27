@@ -4,7 +4,7 @@ import {
   parseDecimal, evaluateSugar, isSecondLow, updateGate, gateCanContinue,
   nextWorkoutType, setsPerExercise, isCompleted, trainedRecently, weeklyCount, nightCheckDue, startOfWeek,
   platesPerSide, platesText, nextWeight, prevWeight, targetFor, suggestionFor, isRecord,
-  wrestlingAt, wrestlingTotalSec, parseVideo, embedUrl, buildBackup, parseBackup, sugarCsv,
+  wrestlingAt, wrestlingTotalSec, trainingBlock, lastLowWaitUntil, parseVideo, embedUrl, buildBackup, parseBackup, sugarCsv,
 } from '../js/logic.js';
 import { EXERCISES, SUGAR_TEXT, WEIGHTS_SINGLE, WEIGHTS_DOUBLE } from '../js/config.js';
 
@@ -401,4 +401,75 @@ test('CSV mjerenja: datum, vrijeme, šećer, oznaka, trening', () => {
   const lines = csv.replace('\uFEFF', '').split('\r\n');
   assert.equal(lines[0], 'Datum;Vrijeme;Šećer (mmol/L);Oznaka;Trening');
   assert.equal(lines[1], '05.01.2027.;10:25;6,4;Prije treninga;Trening A');
+});
+
+// ---------- 6. Zabrana novog treninga ----------
+const T0 = new Date(2027, 0, 5, 10, 0).getTime();
+const MIN = 60000;
+const m = (value, context, ts) => ({ id: `${context}${ts}${value}`, value, context, ts });
+
+test('nisko (ispod 3,9) prije treninga: tog dana nema novog treninga', () => {
+  const list = [m(3.2, 'pre', T0)];
+  assert.deepEqual(trainingBlock(list, T0 + MIN), { type: 'lowToday' });
+  list.push(m(7.5, 'recheck', T0 + 20 * MIN));
+  assert.deepEqual(trainingBlock(list, T0 + 60 * MIN), { type: 'lowToday' }, 'ni dobro mjerenje kasnije ne skida zabranu tog dana');
+  assert.deepEqual(trainingBlock(list, new Date(2027, 0, 5, 23, 59).getTime()), { type: 'lowToday' });
+  assert.equal(trainingBlock(list, new Date(2027, 0, 6, 9, 0).getTime()), null, 'sutradan može');
+});
+
+test('nisko tokom treninga, prije hrvanja i poslije prekida: tog dana nema novog', () => {
+  for (const ctx of ['unwell', 'preWrestling', 'followup']) {
+    assert.deepEqual(trainingBlock([m(3.8, ctx, T0)], T0 + MIN), { type: 'lowToday' }, ctx);
+  }
+});
+
+test('3,9 nije dnevna zabrana, ali traži čekanje', () => {
+  const b = trainingBlock([m(3.9, 'pre', T0)], T0 + MIN);
+  assert.equal(b.type, 'wait');
+});
+
+test('nisko poslije treninga ili na Danas: nije dnevna zabrana, nego čekanje', () => {
+  for (const ctx of ['post', 'anytime', 'recheck']) {
+    const b = trainingBlock([m(3.5, ctx, T0)], T0 + MIN);
+    assert.equal(b.type, 'wait', ctx);
+  }
+});
+
+test('zadnje mjerenje ispod 5: 15 min i novo mjerenje od 5 do 13,9', () => {
+  const list = [m(4.5, 'pre', T0)];
+  let b = trainingBlock(list, T0 + MIN);
+  assert.equal(b.type, 'wait');
+  assert.equal(b.until, T0 + 15 * MIN);
+  assert.equal(b.needMeasure, true);
+  assert.equal(trainingBlock(list, T0 + 3 * 3600000).type, 'wait', 'samo vrijeme nije dovoljno');
+  list.push(m(7.5, 'recheck', T0 + 5 * MIN));
+  b = trainingBlock(list, T0 + 10 * MIN);
+  assert.equal(b.type, 'wait', 'dobro mjerenje, ali nije prošlo 15 min');
+  assert.equal(b.needMeasure, false);
+  assert.equal(trainingBlock(list, T0 + 15 * MIN), null, 'poslije 15 min može');
+});
+
+test('poslije niskog: 14,0 nije dovoljno, 13,9 i 5,0 jesu', () => {
+  assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(14, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN).type, 'wait');
+  assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(13.9, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN), null);
+  assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(5, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN), null);
+  assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(4.95, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN).type, 'wait');
+});
+
+test('zabrana se računa iz sačuvanih mjerenja: ispravka greške je skida', () => {
+  const low = m(3.2, 'pre', T0);
+  assert.deepEqual(trainingBlock([low], T0 + MIN), { type: 'lowToday' });
+  assert.equal(trainingBlock([{ ...low, value: 7.2 }], T0 + MIN), null, 'ispravljeno na 7,2');
+  assert.equal(trainingBlock([], T0 + MIN), null, 'obrisano');
+});
+
+test('bez mjerenja ispod 5: nema zabrane', () => {
+  assert.equal(trainingBlock([m(6, 'pre', T0), m(15, 'post', T0 + 60 * MIN)], T0 + 61 * MIN), null);
+});
+
+test('tajmer za zvuk ostaje i kad zabrana prestane', () => {
+  const list = [m(4.5, 'pre', T0), m(7.5, 'recheck', T0 + 5 * MIN)];
+  assert.equal(lastLowWaitUntil(list), T0 + 15 * MIN);
+  assert.equal(trainingBlock(list, T0 + 15 * MIN), null);
+  assert.equal(lastLowWaitUntil([m(6, 'pre', T0)]), null);
 });
