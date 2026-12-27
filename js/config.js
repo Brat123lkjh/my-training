@@ -1,6 +1,6 @@
 // Sve granice, liste i tekstovi pravila su ovdje, na jednom mjestu.
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 
 // Šećer u mmol/L
 export const SUGAR = {
@@ -27,6 +27,9 @@ export const SUGAR_TEXT = {
   invalid: 'Provjeri unos. Upiši broj od 1 do 35.',
   bedtime: 'Izmjeri šećer prije spavanja. Ispod 3,9: uzmi 15-20 g glukoze. Od 3,9 do ispod 5: uzmi 10-20 g. Izmjeri ponovo za 15 min i ne liježi dok ne pređe 5.',
   night: 'Izmjeri i u 02:00.',
+  lowTodayBlock: 'Danas bez treninga zbog niskog šećera. Vidimo se sljedeći put.',
+  waitBlock: 'Zadnji šećer je bio ispod 5. Novi trening može tek kad prođe 15 min i novo mjerenje bude od 5 do 13,9.',
+  alarm: 'Ako gasiš ekran, postavi alarm na telefonu.',
   settingsNote: 'Opšta pravila. Granice potvrdi s doktorom.',
 };
 

@@ -23,7 +23,9 @@ function check(cond, msg) {
   const seen = async (text) => { try { await page.waitForSelector(`text=${text}`, { timeout: 4000 }); return true; } catch { return false; } };
   const click = (text) => page.getByRole('button', { name: text, exact: true }).first().click();
 
+  await page.clock.install({ time: new Date(2027, 0, 5, 10, 0) });
   await page.goto(BASE);
+  await page.clock.resume();
   await page.waitForSelector('text=Počni trening A');
   check(true, 'prvo otvaranje: nudi Trening A');
   check(await page.isVisible('text=1 serija po vježbi'), 'lagani trening uključen na početku (1 serija)');
@@ -115,6 +117,10 @@ function check(cond, msg) {
   await noOverflow('Sažetak');
   await shot('06-sazetak');
   await click('Gotovo');
+  check(await seen('Zadnji šećer je bio ispod 5.'), 'poslije 4,5: novi trening tek poslije 15 min i mjerenja 5-13,9');
+  await page.fill('#sugar-recheck', '6');
+  await click('Sačuvaj');
+  await page.clock.fastForward(15 * 60000);
   await page.waitForSelector('text=Počni trening B');
   check(true, 'poslije završenog A slijedi B');
   check(await page.isVisible('text=Nisi imao dan odmora'), 'upozorenje: nema dana odmora (ne blokira)');
@@ -132,8 +138,13 @@ function check(cond, msg) {
   await click('Završi');
   await page.waitForSelector('text=Trening prekinut');
   await click('Gotovo');
+  check(await seen('Danas bez treninga zbog niskog šećera. Vidimo se sljedeći put.'), 'poslije 3,8: danas bez treninga');
+  await page.clock.fastForward(24 * 3600000);
+  await page.reload();
+  await page.fill('#sugar-recheck', '7');
+  await click('Sačuvaj');
   await page.waitForSelector('text=Počni trening B');
-  check(true, 'prekinut trening: opet B');
+  check(true, 'prekinut trening: sutradan opet B');
 
   // Visok šećer
   await click('Počni trening B');
@@ -179,6 +190,7 @@ function check(cond, msg) {
   // Offline
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload();
+  await page.clock.resume();
   await ctx.setOffline(true);
   await page.reload();
   await page.waitForSelector('text=Danas');

@@ -17,6 +17,7 @@ Provjera u browseru (treba Playwright): posluži roditeljski folder, npr. `pytho
 ```bash
 node tests/browser-check.cjs
 node tests/browser-check-full.cjs
+node tests/browser-check-block.cjs
 ```
 
 ## Nova verzija
