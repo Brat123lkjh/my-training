@@ -1,12 +1,18 @@
 // IndexedDB: podaci samo na uređaju.
 const DB_NAME = 'my-training';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+// Podaci treninga (idu u obični backup)
 const STORES = {
   sessions: 'id',
   measurements: 'id',
   body: 'id',
   progress: 'key',
   settings: 'key',
+};
+// Šifrovane slike i zaključan ključ (poseban backup, obični uvoz ih ne dira)
+const PHOTO_STORES = {
+  photos: 'id',
+  vault: 'key',
 };
 
 let dbPromise = null;
@@ -18,11 +24,16 @@ function open() {
     req.onupgradeneeded = () => {
       const db = req.result;
       // Samo dodajemo što nedostaje, nikad ne brišemo postojeće podatke.
-      for (const [name, keyPath] of Object.entries(STORES)) {
+      for (const [name, keyPath] of Object.entries({ ...STORES, ...PHOTO_STORES })) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const d = req.result;
+      // Ako nova verzija aplikacije treba nadograditi bazu, pusti je.
+      d.onversionchange = () => { d.close(); dbPromise = null; };
+      resolve(d);
+    };
     req.onerror = () => reject(req.error);
   });
   return dbPromise;
@@ -79,6 +90,23 @@ export const db = {
     });
   },
 };
+
+// Zamjenjuje sve slike i ključ u jednoj transakciji. Ako nema mjesta, ništa se ne mijenja.
+export async function replacePhotos(vaultRecord, photos) {
+  const d = await open();
+  await new Promise((resolve, reject) => {
+    const t = d.transaction(['photos', 'vault'], 'readwrite');
+    const ps = t.objectStore('photos');
+    const vs = t.objectStore('vault');
+    ps.clear();
+    vs.clear();
+    if (vaultRecord) vs.put(vaultRecord);
+    for (const p of photos) ps.put(p);
+    t.oncomplete = resolve;
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  });
+}
 
 export function newId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

@@ -6,10 +6,14 @@ import {
 import {
   parseDecimal, formatDecimal, evaluateSugar, isSecondLow, updateGate, gateCanContinue,
   nextWorkoutType, setsPerExercise, trainedRecently, isCompleted, weeklyCount, nightCheckDue,
-  weightList, platesText, targetFor, suggestionFor, isRecord, upperFor, setValue,
+  weightList, platesText, setWeight, targetFor, suggestionFor, isRecord, upperFor, setValue,
   wrestlingAt, trainingBlock, lastLowWaitUntil, parseVideo, embedUrl, watchUrl, buildBackup, parseBackup, sugarCsv, localDateKey,
 } from './logic.js';
-import { db, newId } from './db.js';
+import { db, newId, replacePhotos } from './db.js';
+import {
+  createVault, unlockVault, changePassword, checkNewPassword, encryptBytes, decryptBytes,
+  processImage, buildPhotoBackup, parsePhotoBackup,
+} from './vault.js';
 
 const DAY = 86400000;
 const $ = (sel) => document.querySelector(sel);
@@ -26,6 +30,12 @@ const S = {
   inWorkout: false,
   ui: {},
   updateReg: null,
+  vaultRec: null,   // zaključan ključ (šifrovan)
+  pkey: null,       // otključan ključ slika, samo u memoriji dok je odjeljak otvoren
+  photos: [],
+  photoUrls: [],
+  picking: false,
+  processing: false,
 };
 
 // ---------- Pomoćne ----------
@@ -149,8 +159,9 @@ function checkWaitAlarms(now) {
       if (now - until < 60000) {
         beep(880, 0.5, 4);
         vibrate([600, 200, 600, 200, 600]);
-        if (S.route === 'today' && !document.querySelector('input:focus')) render();
       }
+      // Osvježi ekran i kad se vratiš kasnije (npr. poslije ugašenog ekrana).
+      if (S.route === 'today' && !document.querySelector('input:focus')) render();
     }
   }
 }
@@ -180,6 +191,8 @@ function modal({ title, text, buttons }) {
       ${text ? `<p>${h(text)}</p>` : ''}
       <div class="modal-btns">${buttons.map((b, i) => `<button class="btn ${b.cls || ''}" data-i="${i}">${h(b.label)}</button>`).join('')}</div>
     </div>`;
+    // Dugme "Nazad" zatvara prozor kao zadnje dugme (Odustani / Ne).
+    wrap.cancel = () => { wrap.remove(); resolve(buttons[buttons.length - 1].value); };
     wrap.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-i]');
       if (!b) return;
@@ -187,6 +200,7 @@ function modal({ title, text, buttons }) {
       resolve(buttons[+b.dataset.i].value);
     });
     document.body.appendChild(wrap);
+    ensureBackGuard();
   });
 }
 function confirmBox(text, yes = 'Da', no = 'Ne') {
@@ -208,10 +222,59 @@ async function load() {
   if (S.settings.light === undefined) await setSetting('light', true);
   if (!S.settings.firstOpenAt) await setSetting('firstOpenAt', Date.now());
   if (!S.settings.videos) S.settings.videos = {};
+  S.vaultRec = (await db.get('vault', 'main')) || null;
 }
 
 // ---------- Navigacija ----------
-function go(route, arg = null) {
+// ---------- Android dugme "Nazad" ----------
+// Pamtimo prethodne ekrane. Nazad: zatvori prozor, vrati prethodni ekran,
+// ili iz treninga na Danas (trening ostaje sačuvan i teče dalje).
+const navStack = [];
+let backReady = false;
+function handleBack() {
+  const wraps = document.querySelectorAll('.modal-wrap');
+  if (wraps.length) {
+    const w = wraps[wraps.length - 1];
+    if (w.cancel) w.cancel(); else w.remove();
+    return true;
+  }
+  // Usred treninga: na Danas s "Nastavi trening". Ništa se ne briše, tajmeri teku.
+  if (S.route === 'today' && S.inWorkout) {
+    S.inWorkout = false;
+    render();
+    window.scrollTo(0, 0);
+    return true;
+  }
+  if (navStack.length) {
+    const p = navStack.pop();
+    S.inWorkout = p.inWorkout && !!activeSession();
+    go(p.route, p.arg, { fromBack: true });
+    return true;
+  }
+  return false;
+}
+// Zaštita u istoriji preglednika postoji kad god ima kamo nazad unutar aplikacije.
+function ensureBackGuard() {
+  const need = navStack.length > 0 || S.inWorkout || document.querySelector('.modal-wrap');
+  if (need && !(history.state && history.state.guard)) history.pushState({ guard: true }, '');
+}
+function setupBack() {
+  history.replaceState({ base: true }, '');
+  history.pushState({ guard: true }, '');
+  backReady = true;
+  window.addEventListener('popstate', () => {
+    // Zaštita se vraća samo ako još ima kamo nazad. Inače sljedeće "Nazad" zatvara aplikaciju.
+    handleBack();
+    ensureBackGuard();
+  });
+}
+
+function go(route, arg = null, { fromBack = false } = {}) {
+  if (!fromBack && (route !== S.route || arg !== S.routeArg)) {
+    navStack.push({ route: S.route, arg: S.routeArg, inWorkout: S.inWorkout });
+    if (navStack.length > 30) navStack.shift();
+  }
+  if (S.route === 'photos' && route !== 'photos') lockPhotos();
   S.route = route;
   S.routeArg = arg;
   render();
@@ -232,12 +295,15 @@ function render() {
     case 'progress': html = renderProgress(); break;
     case 'editSession': html = renderEditSession(S.routeArg); break;
     case 'settings': html = renderSettings(); break;
+    case 'photos': html = renderPhotos(); break;
     default: html = renderToday();
   }
   main().innerHTML = html;
   renderUpdateBanner();
   updateWakeLock();
   tick();
+  if (S.route === 'photos') hydratePhotos();
+  if (backReady) ensureBackGuard();
 }
 function tabOf(route) {
   if (['today', 'anytime', 'bodyForm'].includes(route)) return 'today';
@@ -299,7 +365,7 @@ function sugarInput(ctx, label = 'Šećer (mmol/L)') {
 function waitLine(gate) {
   if (!gate || !gate.waitUntil || Date.now() >= gate.waitUntil) return gate && gate.waitUntil ? '<p class="muted">15 min je prošlo. Izmjeri ponovo.</p>' : '';
   return `<p class="timer-line">Novo mjerenje za <b data-until="${gate.waitUntil}">${mmss(gate.waitUntil - Date.now())}</b></p>
-    <p class="muted">Možeš upisati i ranije.</p>
+    <p class="muted">Možeš upisati i ranije. Sačuvaće se, ali nastavak otključava samo mjerenje poslije isteka.</p>
     <p class="alarm-note">${h(SUGAR_TEXT.alarm)}</p>`;
 }
 
@@ -334,10 +400,10 @@ function startArea(type, now) {
   }
   const r = S.ui.recheck;
   const waiting = now < block.until;
-  return `<div class="alert warn" id="block-wait" role="status"><b>ČEKANJE</b><p>${h(SUGAR_TEXT.waitBlock)}</p>
+  return `<div class="alert warn" id="block-wait" role="status"><b>ČEKANJE</b><p>${h(block.previousDay ? SUGAR_TEXT.waitBlockPrevDay : SUGAR_TEXT.waitBlock)}</p>
     ${waiting ? `<p class="timer-line">Još <span class="t-strong" data-until="${block.until}">${mmss(block.until - now)}</span></p>
       <p class="alarm-note">${h(SUGAR_TEXT.alarm)}</p>` : ''}
-    ${!block.needMeasure && waiting ? '<p>Novo mjerenje je dobro. Sačekaj da prođe vrijeme.</p>' : ''}</div>
+    ${block.needMeasure && waiting ? '<p>Mjerenje upisano prije isteka se čuva, ali ne otključava trening.</p>' : ''}</div>
     ${block.needMeasure ? `${sugarInput('recheck', 'Novo mjerenje (mmol/L)')}${r ? sugarResult(r) : ''}` : ''}`;
 }
 
@@ -443,7 +509,7 @@ function gateButtons(s, ctx, continueLabel) {
   }
   const can = gateCanContinue(g, Date.now());
   return `<button class="btn primary big" data-a="gate-continue" data-ctx="${ctx}" data-gate="${ctx}" ${can ? '' : 'disabled'}>${h(continueLabel)}</button>
-    ${can ? '' : '<p class="muted center">Nastavak tek kad prođe 15 min i šećer bude 5 ili više.</p>'}`;
+    ${can ? '' : '<p class="muted center">Nastavak tek kad prođe 15 min i mjerenje upisano poslije toga bude od 5 do 13,9.</p>'}`;
 }
 
 function renderPreSugar(s) {
@@ -496,7 +562,7 @@ function lastTimeLine(ex, entry, s, target) {
   }
   const ps = prev.sets[i];
   const val = ex.kind === 'plank' ? `${ps.seconds} s` : ex.perSide ? `L ${ps.left} / D ${ps.right}` : `${ps.reps}`;
-  const w = (ex.kind === 'single' || ex.kind === 'double') ? `${prev.weight} kg × ` : '';
+  const w = (ex.kind === 'single' || ex.kind === 'double') ? `${setWeight(prev, ps)} kg × ` : '';
   return `<p class="lasttime">Prošli put ${w}${val}. Danas ${target}${unit}?</p>`;
 }
 
@@ -604,7 +670,7 @@ function renderExercise(s) {
 }
 
 function setText(ex, entry, st) {
-  const w = (ex.kind === 'single' || ex.kind === 'double') ? `${entry.weight} kg × ` : '';
+  const w = (ex.kind === 'single' || ex.kind === 'double') ? `${setWeight(entry, st)} kg × ` : '';
   if (ex.kind === 'plank') return `${st.seconds} s`;
   if (ex.perSide) return `${w}L ${st.left} / D ${st.right}`;
   return `${w}${st.reps}`;
@@ -697,7 +763,7 @@ function renderUnwell(s) {
     const can = gateCanContinue(g, Date.now());
     btns = `<div class="stack">
       <button class="btn primary big" data-a="unwell-continue" data-gate="unwell" ${can ? '' : 'disabled'}>Nastavi trening</button>
-      ${can ? '' : '<p class="muted center">Nastavak tek kad prođe 15 min i šećer bude 5 ili više.</p>'}
+      ${can ? '' : '<p class="muted center">Nastavak tek kad prođe 15 min i mjerenje upisano poslije toga bude od 5 do 13,9.</p>'}
       <button class="btn secondary" data-a="unwell-stop">Prekini trening</button></div>`;
   }
   return `<div class="wk-head"><span>Trening ${s.type} · PAUZIRAN</span></div>
@@ -743,6 +809,8 @@ function renderSummary(s) {
   parts.push(`<section class="card"><h3>Sljedeći put</h3><p>Trening ${next}</p></section>`);
   parts.push(`<section class="card hl"><h3>Podsjetnik</h3><p>${h(SUGAR_TEXT.bedtime)}</p>
     ${nightCheckDue(S.sessions, s) ? `<p><b>${h(SUGAR_TEXT.night)}</b></p>` : ''}</section>`);
+  parts.push(`<section class="card"><h3>Slika napretka</h3><p class="muted">Možeš preskočiti.</p>
+    <button class="btn secondary" data-a="close-session" data-photo="1">Dodaj sliku</button></section>`);
   parts.push('<button class="btn primary big" data-a="close-session">Gotovo</button>');
   return parts.join('');
 }
@@ -949,6 +1017,7 @@ async function setDone() {
   else if (ex.perSide) set = { left: inp.left, right: inp.right };
   else set = { reps: inp.reps };
   set.ts = Date.now();
+  if (ex.kind === 'single' || ex.kind === 'double') set.weight = entry.weight;
   entry.sets.push(set);
   const lastSetOfEx = entry.sets.length >= s.setsPlanned;
   if (lastSetOfEx) entry.awaitingForm = true;
@@ -1127,7 +1196,7 @@ function exerciseSeries(key) {
     const e = (s.entries || []).find((x) => x.key === key && x.sets.length);
     if (!e) return;
     const best = Math.max(...e.sets.map((st) => setValue(ex, st)));
-    pts.push({ x: s.startedAt, y: best, w: e.weight });
+    pts.push({ x: s.startedAt, y: best, w: Math.max(...e.sets.map((st) => setWeight(e, st))) });
   });
   return pts;
 }
@@ -1191,14 +1260,15 @@ function renderEditSession(id) {
     if (!e.sets.length) return '';
     const weighted = ex.kind === 'single' || ex.kind === 'double';
     return `<section class="card"><h3>${h(ex.name)}</h3>
-      ${weighted ? `<label class="lbl">Težina (kg)</label><select class="sel" data-edit-w="${i}">${weightList(ex.kind).map((w) => `<option ${w === e.weight ? 'selected' : ''}>${w}</option>`).join('')}</select>` : ''}
       ${e.sets.map((st, j) => {
+        const sw = setWeight(e, st);
+        const wsel = weighted ? `<label class="lbl">Serija ${j + 1}: težina (kg)</label><select class="sel" data-edit-w="${i}:${j}">${weightList(ex.kind).map((w) => `<option ${w === sw ? 'selected' : ''}>${w}</option>`).join('')}</select>` : '';
         const f = (name, v, lbl) => `<label class="lbl">${lbl}</label><input class="num sm" inputmode="numeric" data-edit="${i}:${j}:${name}" value="${v}">`;
         let inner;
         if (ex.kind === 'plank') inner = f('seconds', st.seconds, `Serija ${j + 1} (s)`);
         else if (ex.perSide) inner = f('left', st.left, `Serija ${j + 1} lijeva`) + f('right', st.right, 'desna');
         else inner = f('reps', st.reps, `Serija ${j + 1}`);
-        return `<div class="edit-set">${inner}</div>`;
+        return `<div class="edit-set">${wsel}${inner}</div>`;
       }).join('')}</section>`;
   }).join('');
   return `<header class="top"><h1>Ispravi trening ${s.type}</h1><span class="muted">${fmtDate(s.startedAt)}</span></header>
@@ -1277,13 +1347,462 @@ async function importJson(file) {
   go('today');
 }
 
+// ---------- SLIKE POD ŠIFROM ----------
+const PHOTO_LABELS = { front: 'Sprijeda', side: 'Sa strane', back: 'Straga' };
+const COMPARE_OFFER_DAYS = 30;
+
+function revokePhotoUrls() {
+  for (const u of S.photoUrls) URL.revokeObjectURL(u);
+  S.photoUrls = [];
+}
+
+// Zaključava: ključ i dešifrovane slike nestaju iz memorije i s ekrana.
+function lockPhotos() {
+  const was = !!S.pkey;
+  S.pkey = null;
+  S.photos = [];
+  revokePhotoUrls();
+  document.querySelectorAll('img[data-thumb], img[data-full]').forEach((img) => { img.removeAttribute('src'); });
+  S.ui.cmp = null;
+  return was;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && S.pkey && !S.picking) {
+    lockPhotos();
+    if (S.route === 'photos') render();
+  }
+  if (document.visibilityState === 'visible' && S.picking) {
+    // Povratak iz kamere ili galerije: čekamo fajl. Ako ga nema, prestajemo čekati.
+    setTimeout(() => { if (S.picking && !S.processing) S.picking = false; }, 4000);
+  }
+});
+
+// 1 slika, 2 slike, 5 slika
+function plural(n, one, few, many) {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return one;
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return few;
+  return many;
+}
+function fmtMB(bytes) {
+  return `${formatDecimal(bytes / (1024 * 1024))} MB`;
+}
+function weeksBetween(a, b) {
+  return Math.round(Math.abs(b - a) / (7 * DAY));
+}
+
+function photoMsg() {
+  const m = S.ui.photoMsg;
+  if (!m) return '';
+  return `<div class="alert ${m.kind}" role="status">${m.title ? `<b>${h(m.title)}</b>` : ''}${m.lines.map((l) => `<p>${h(l)}</p>`).join('')}</div>`;
+}
+
+function renderPhotos() {
+  const sub = S.routeArg || '';
+  if (!S.vaultRec) return renderPhotoSetup();
+  if (!S.pkey) return renderPhotoLocked();
+  if (sub.startsWith('view:')) return renderPhotoView(sub.slice(5));
+  if (sub === 'compare') return renderPhotoCompare();
+  if (sub === 'changePw') return renderChangePw();
+  return renderPhotoMain();
+}
+
+function importPhotosButton() {
+  return `<label class="btn ghost small file-btn">Uvezi slike iz backupa<input type="file" accept="application/json,.json" id="photo-import" hidden></label>`;
+}
+
+function renderPhotoSetup() {
+  return `<header class="top"><h1>Slike</h1></header>
+    <section class="card">
+      <p>Slike napretka čuvaju se šifrovane, samo na ovom telefonu.</p>
+      <div class="alert danger"><b>UPOZORENJE</b><p>Ako zaboraviš šifru, slike se ne mogu vratiti.</p></div>
+      <label class="lbl" for="pw1">Nova šifra (najmanje 8 znakova)</label>
+      <input id="pw1" class="txt pw" type="password" autocomplete="new-password">
+      <label class="lbl" for="pw2">Ponovi šifru</label>
+      <input id="pw2" class="txt pw" type="password" autocomplete="new-password">
+      <div id="pw-msg">${photoMsg()}</div>
+    </section>
+    <button class="btn primary big" data-p="setup">Postavi šifru</button>
+    ${importPhotosButton()}`;
+}
+
+function renderPhotoLocked() {
+  return `<header class="top"><h1>Slike</h1></header>
+    <section class="card">
+      <p>Odjeljak je zaključan.</p>
+      <label class="lbl" for="pw-unlock">Šifra</label>
+      <input id="pw-unlock" class="txt pw" type="password" autocomplete="current-password">
+      <div id="pw-msg">${photoMsg()}</div>
+    </section>
+    <button class="btn primary big" data-p="unlock">Otključaj</button>
+    ${importPhotosButton()}`;
+}
+
+function photosByLabel(label) {
+  return S.photos.filter((p) => p.label === label).sort((a, b) => a.ts - b.ts);
+}
+
+function compareOfferLabel(now) {
+  if (!S.photos.length) return null;
+  const first = Math.min(...S.photos.map((p) => p.ts));
+  const ref = Math.max(first, S.settings.compareOfferAt || 0);
+  if (now - ref < COMPARE_OFFER_DAYS * DAY) return null;
+  return Object.keys(PHOTO_LABELS).find((l) => photosByLabel(l).length >= 2) || null;
+}
+
+function renderPhotoMain() {
+  const now = Date.now();
+  const label = S.ui.plabel || 'front';
+  const parts = [`<header class="top"><h1>Slike</h1><button class="btn ghost small" data-p="lock">Zaključaj</button></header>`];
+  const offer = compareOfferLabel(now);
+  if (offer) {
+    parts.push(`<section class="card hl"><h3>Prošlo je ${COMPARE_OFFER_DAYS} dana</h3><p>Uporedi prvu i zadnju sliku (${h(PHOTO_LABELS[offer])}).</p>
+      <div class="row"><button class="btn primary" data-p="offer-yes" data-l="${offer}">Uporedi</button>
+      <button class="btn ghost" data-p="offer-no">Kasnije</button></div></section>`);
+  }
+  parts.push(`<section class="card"><h3>Dodaj sliku</h3>
+    <div class="seg">${Object.entries(PHOTO_LABELS).map(([k, v]) => `<button class="seg-b ${k === label ? 'on' : ''}" data-p="label" data-l="${k}" aria-pressed="${k === label}">${v}</button>`).join('')}</div>
+    <label class="btn primary big file-pick">Slikaj<input type="file" accept="image/*" capture="environment" data-photo-input="camera" hidden></label>
+    <label class="btn secondary big file-pick">Iz galerije<input type="file" accept="image/*" data-photo-input="gallery" hidden></label>
+    <div id="photo-msg">${photoMsg()}</div>
+  </section>`);
+  for (const [k, v] of Object.entries(PHOTO_LABELS)) {
+    const list = photosByLabel(k);
+    if (!list.length) continue;
+    parts.push(`<section class="card"><h3>${v} (${list.length})</h3><div class="thumbs">
+      ${list.map((p) => `<button class="thumb" data-p="view" data-id="${p.id}"><img data-thumb="${p.id}" alt="${h(v)} ${fmtDate(p.ts)}"><span>${fmtDate(p.ts)}</span></button>`).join('')}
+    </div></section>`);
+  }
+  if (S.photos.length >= 2) parts.push('<button class="btn secondary big" data-p="compare">Uporedi slike</button>');
+  const used = S.photos.reduce((n, p) => n + p.data.byteLength + p.thumb.byteLength, 0);
+  parts.push(`<section class="card"><h3>Prostor</h3><p>Slike zauzimaju ${fmtMB(used)} (${S.photos.length} ${plural(S.photos.length, 'slika', 'slike', 'slika')}).</p>
+    <p class="muted" id="storage-est"></p></section>`);
+  parts.push(`<section class="card"><h3>Backup slika</h3><p class="muted">Poseban fajl. Slike ostaju šifrovane i otvaraju se istom šifrom.</p>
+    <button class="btn secondary" data-p="export">Izvezi slike (šifrovano)</button>
+    ${importPhotosButton()}</section>`);
+  parts.push(`<section class="card"><h3>Šifra</h3>
+    <button class="btn secondary" data-p="go-changePw">Promijeni šifru</button>
+    <button class="btn unwell" data-p="wipe" style="width:100%;margin-top:10px">Obriši sve slike i šifru</button></section>`);
+  return parts.join('');
+}
+
+function renderPhotoView(id) {
+  const p = S.photos.find((x) => x.id === id);
+  if (!p) return renderPhotoMain();
+  return `<header class="top"><h1>${h(PHOTO_LABELS[p.label] || '')}</h1><span class="muted">${fmtDate(p.ts)}</span></header>
+    <div class="photo-full"><img data-full="${p.id}" alt="Slika ${fmtDate(p.ts)}"></div>
+    <button class="btn secondary big" data-p="back">Nazad</button>`;
+}
+
+function renderPhotoCompare() {
+  const c = S.ui.cmp || {};
+  const label = c.label || Object.keys(PHOTO_LABELS).find((l) => photosByLabel(l).length >= 2) || 'front';
+  const list = photosByLabel(label);
+  const a = list.find((p) => p.id === c.a) || list[0];
+  const b = list.find((p) => p.id === c.b) || list[list.length - 1];
+  S.ui.cmp = { label, a: a && a.id, b: b && b.id, pos: c.pos ?? 50 };
+  const opts = (sel) => list.map((p) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${fmtDate(p.ts)}</option>`).join('');
+  let body = '<p class="muted">Za poređenje trebaju bar dvije slike s istom oznakom.</p>';
+  if (list.length >= 2 && a && b) {
+    body = `<div class="row"><select class="sel" data-p-sel="a">${opts(a.id)}</select><select class="sel" data-p-sel="b">${opts(b.id)}</select></div>
+      <p class="cmp-info">${fmtDate(a.ts)} → ${fmtDate(b.ts)} · ${weeksBetween(a.ts, b.ts)} ${plural(weeksBetween(a.ts, b.ts), 'sedmica', 'sedmice', 'sedmica')}</p>
+      <div class="cmp" id="cmp">
+        <img data-full="${b.id}" alt="Kasnija slika ${fmtDate(b.ts)}">
+        <div class="cmp-top" id="cmp-top" style="clip-path: inset(0 ${100 - S.ui.cmp.pos}% 0 0)"><img data-full="${a.id}" alt="Ranija slika ${fmtDate(a.ts)}"></div>
+        <div class="cmp-line" id="cmp-line" style="left:${S.ui.cmp.pos}%"></div>
+      </div>
+      <input type="range" min="0" max="100" value="${S.ui.cmp.pos}" class="cmp-range" id="cmp-range" aria-label="Klizač za poređenje">
+      <div class="row muted small-t"><span>← ${fmtDate(a.ts)}</span><span style="margin-left:auto">${fmtDate(b.ts)} →</span></div>`;
+  }
+  return `<header class="top"><h1>Poređenje</h1></header>
+    <div class="seg">${Object.entries(PHOTO_LABELS).map(([k, v]) => `<button class="seg-b ${k === label ? 'on' : ''}" data-p="cmp-label" data-l="${k}">${v}</button>`).join('')}</div>
+    ${body}
+    <button class="btn secondary big" data-p="back">Nazad</button>`;
+}
+
+function renderChangePw() {
+  return `<header class="top"><h1>Promijeni šifru</h1></header>
+    <section class="card">
+      <label class="lbl" for="pw-old">Stara šifra</label>
+      <input id="pw-old" class="txt pw" type="password" autocomplete="current-password">
+      <label class="lbl" for="pw1">Nova šifra (najmanje 8 znakova)</label>
+      <input id="pw1" class="txt pw" type="password" autocomplete="new-password">
+      <label class="lbl" for="pw2">Ponovi novu šifru</label>
+      <input id="pw2" class="txt pw" type="password" autocomplete="new-password">
+      <div class="alert warn"><b>UPOZORENJE</b><p>Ako zaboraviš šifru, slike se ne mogu vratiti.</p></div>
+      <div id="pw-msg">${photoMsg()}</div>
+    </section>
+    <button class="btn primary big" data-p="changePw">Promijeni šifru</button>
+    <button class="btn ghost" data-p="back">Odustani</button>`;
+}
+
+// Dešifruje samo slike koje su na ekranu. Ako se u međuvremenu zaključa, sve se briše.
+async function hydratePhotos() {
+  const key = S.pkey;
+  if (!key) return;
+  const imgs = [...document.querySelectorAll('img[data-thumb]:not([src]), img[data-full]:not([src])')];
+  for (const img of imgs) {
+    const full = img.hasAttribute('data-full');
+    const p = S.photos.find((x) => x.id === (full ? img.dataset.full : img.dataset.thumb));
+    if (!p) continue;
+    let url;
+    try {
+      const bytes = full ? await decryptBytes(key, p.iv, p.data) : await decryptBytes(key, p.tIv, p.thumb);
+      url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+      bytes.fill(0);
+    } catch { continue; }
+    if (S.pkey !== key || !img.isConnected) { URL.revokeObjectURL(url); continue; }
+    S.photoUrls.push(url);
+    img.src = url;
+  }
+  const est = document.getElementById('storage-est');
+  if (est && navigator.storage && navigator.storage.estimate) {
+    try {
+      const e = await navigator.storage.estimate();
+      if (e.quota) est.textContent = `Aplikacija ukupno: ${fmtMB(e.usage || 0)}. Slobodno za aplikaciju: oko ${fmtMB(Math.max(0, e.quota - (e.usage || 0)))}.`;
+    } catch { /* nije podržano */ }
+  }
+}
+
+async function loadPhotos() {
+  S.photos = await db.all('photos');
+}
+
+function setPhotoMsg(kind, lines, title) {
+  S.ui.photoMsg = { kind, lines, title };
+}
+
+function isQuota(e) {
+  return !!e && (e.name === 'QuotaExceededError' || /quota/i.test(String(e.message || '')));
+}
+
+async function addPhoto(file, source) {
+  const key = S.pkey;
+  if (!key || !file) { S.picking = false; return; }
+  S.processing = true;
+  setPhotoMsg('info', ['Obrađujem sliku…']);
+  render();
+  const label = S.ui.plabel || 'front';
+  try {
+    let img;
+    try { img = await processImage(file); } catch {
+      setPhotoMsg('warn', ['Ovu sliku ne mogu otvoriti. Probaj drugu.'], 'Slika nije sačuvana.');
+      return;
+    }
+    const f = await encryptBytes(key, img.full);
+    const t = await encryptBytes(key, img.thumb);
+    img.full.fill(0);
+    img.thumb.fill(0);
+    const rec = { id: newId(), ts: Date.now(), label, w: img.w, h: img.h, iv: f.iv, data: f.data, tIv: t.iv, thumb: t.data };
+    try {
+      await db.put('photos', rec);
+    } catch (e) {
+      setPhotoMsg('danger', [isQuota(e) ? 'Nema dovoljno mjesta na telefonu. Postojeće slike i podaci su sačuvani.' : 'Greška pri čuvanju. Postojeće slike su sačuvane.'], 'Slika nije sačuvana.');
+      return;
+    }
+    if (S.pkey === key) S.photos.push(rec);
+    const lines = ['Slika je sačuvana.'];
+    if (source === 'camera') lines.push('Provjeri je li slika ostala i u galeriji.');
+    setPhotoMsg('ok', lines);
+  } finally {
+    S.processing = false;
+    S.picking = false;
+    if (S.route === 'photos') render();
+  }
+}
+
+async function exportPhotos() {
+  const photos = await db.all('photos');
+  const rec = await db.get('vault', 'main');
+  if (!rec) return;
+  download(`my-training-slike-${localDateKey(Date.now())}.json`, buildPhotoBackup(rec, photos), 'application/json');
+  setPhotoMsg('ok', ['Backup slika je izvezen. Slike u njemu su šifrovane.']);
+  render();
+}
+
+async function importPhotos(file) {
+  const text = await file.text();
+  let parsed;
+  try { parsed = parsePhotoBackup(text); } catch (e) {
+    await modal({ title: 'Uvoz nije moguć', text: e.message, buttons: [{ label: 'U redu', value: true, cls: 'primary' }] });
+    return;
+  }
+  const hasExisting = !!(await db.get('vault', 'main')) || (await db.all('photos')).length > 0;
+  if (hasExisting) {
+    const ok = await confirmBox('Uvoz slika ZAMJENJUJE sve postojeće slike i šifru. Poslije uvoza važi šifra iz vremena izvoza. Nastaviti?', 'Da, zamijeni', 'Odustani');
+    if (!ok) return;
+  }
+  try {
+    await replacePhotos(parsed.record, parsed.photos);
+  } catch (e) {
+    await modal({ title: 'Uvoz nije uspio', text: isQuota(e) ? 'Nema dovoljno mjesta na telefonu. Postojeće slike su ostale.' : 'Greška pri uvozu. Postojeće slike su ostale.', buttons: [{ label: 'U redu', value: true, cls: 'primary' }] });
+    return;
+  }
+  lockPhotos();
+  S.vaultRec = parsed.record;
+  setPhotoMsg('ok', [`Uvezeno slika: ${parsed.photos.length}. Otključaj šifrom iz vremena izvoza.`]);
+  go('photos');
+}
+
+function pwValue(id) {
+  const el = document.getElementById(id);
+  return el ? el.value : '';
+}
+function clearPw() {
+  document.querySelectorAll('input.pw').forEach((i) => { i.value = ''; });
+}
+
+document.addEventListener('click', async (ev) => {
+  if (ev.target.closest('label.file-pick')) { S.picking = true; return; }
+  const el = ev.target.closest('[data-p]');
+  if (!el || el.disabled) return;
+  const a = el.dataset.p;
+  switch (a) {
+    case 'setup': {
+      const err = checkNewPassword(pwValue('pw1'), pwValue('pw2'));
+      if (err) { setPhotoMsg('warn', [err]); document.getElementById('pw-msg').innerHTML = photoMsg(); return; }
+      el.disabled = true; el.textContent = 'Radim…';
+      const { record, dataKey } = await createVault(pwValue('pw1'));
+      clearPw();
+      await db.put('vault', record);
+      S.vaultRec = record;
+      S.pkey = dataKey;
+      await loadPhotos();
+      setPhotoMsg('ok', ['Šifra je postavljena. Zapamti je: bez nje se slike ne mogu vratiti.']);
+      render();
+      break;
+    }
+    case 'unlock': {
+      const pw = pwValue('pw-unlock');
+      el.disabled = true; el.textContent = 'Provjeravam…';
+      try {
+        S.pkey = await unlockVault(S.vaultRec, pw);
+        await loadPhotos();
+        S.ui.photoMsg = null;
+      } catch {
+        setPhotoMsg('warn', ['Pogrešna šifra.']);
+      }
+      clearPw();
+      render();
+      break;
+    }
+    case 'lock':
+      lockPhotos();
+      S.ui.photoMsg = null;
+      render();
+      break;
+    case 'label':
+      S.ui.plabel = el.dataset.l;
+      document.querySelectorAll('[data-p="label"]').forEach((b) => { b.classList.toggle('on', b === el); b.setAttribute('aria-pressed', b === el); });
+      break;
+    case 'view':
+      go('photos', `view:${el.dataset.id}`);
+      break;
+    case 'compare':
+      S.ui.cmp = null;
+      go('photos', 'compare');
+      break;
+    case 'cmp-label':
+      S.ui.cmp = { label: el.dataset.l };
+      revokePhotoUrls();
+      render();
+      break;
+    case 'offer-yes':
+    case 'offer-no':
+      await setSetting('compareOfferAt', Date.now());
+      if (a === 'offer-yes') { S.ui.cmp = { label: el.dataset.l }; go('photos', 'compare'); } else render();
+      break;
+    case 'back':
+      if (!handleBack()) go('photos');
+      break;
+    case 'go-changePw':
+      S.ui.photoMsg = null;
+      go('photos', 'changePw');
+      break;
+    case 'changePw': {
+      const err = checkNewPassword(pwValue('pw1'), pwValue('pw2'));
+      if (err) { setPhotoMsg('warn', [err]); document.getElementById('pw-msg').innerHTML = photoMsg(); return; }
+      el.disabled = true; el.textContent = 'Radim…';
+      try {
+        const { record, dataKey } = await changePassword(S.vaultRec, pwValue('pw-old'), pwValue('pw1'));
+        await db.put('vault', record);
+        S.vaultRec = record;
+        S.pkey = dataKey;
+        clearPw();
+        setPhotoMsg('ok', ['Šifra je promijenjena.']);
+        go('photos');
+      } catch {
+        clearPw();
+        setPhotoMsg('warn', ['Stara šifra nije tačna.']);
+        render();
+      }
+      break;
+    }
+    case 'export':
+      await exportPhotos();
+      break;
+    case 'wipe': {
+      const one = await modal({ title: 'Obriši sve slike i šifru', text: 'Ovo briše SVE slike i šifru s ovog telefona. Slike se ne mogu vratiti, osim iz backupa slika.', buttons: [{ label: 'Nastavi', value: true, cls: 'unwell' }, { label: 'Odustani', value: false, cls: 'secondary' }] });
+      if (!one) break;
+      const two = await modal({ title: 'Zadnja potvrda', text: 'Sigurno obrisati sve slike i šifru?', buttons: [{ label: 'Da, obriši sve', value: true, cls: 'unwell' }, { label: 'Odustani', value: false, cls: 'secondary' }] });
+      if (!two) break;
+      await replacePhotos(null, []);
+      lockPhotos();
+      S.vaultRec = null;
+      setPhotoMsg('ok', ['Sve slike i šifra su obrisani.']);
+      go('photos');
+      break;
+    }
+    default:
+      break;
+  }
+});
+
+document.addEventListener('change', async (ev) => {
+  const t = ev.target;
+  if (t.dataset && t.dataset.photoInput) {
+    const f = t.files && t.files[0];
+    const src = t.dataset.photoInput;
+    t.value = '';
+    await addPhoto(f, src);
+  }
+  if (t.id === 'photo-import' && t.files && t.files[0]) {
+    const f = t.files[0];
+    t.value = '';
+    await importPhotos(f);
+  }
+  if (t.dataset && t.dataset.pSel) {
+    S.ui.cmp[t.dataset.pSel] = t.value;
+    revokePhotoUrls();
+    render();
+  }
+});
+document.addEventListener('cancel', (ev) => { if (ev.target && ev.target.dataset && ev.target.dataset.photoInput) S.picking = false; }, true);
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'cmp-range') {
+    const v = +ev.target.value;
+    S.ui.cmp.pos = v;
+    document.getElementById('cmp-top').style.clipPath = `inset(0 ${100 - v}% 0 0)`;
+    document.getElementById('cmp-line').style.left = `${v}%`;
+  }
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && ev.target.id === 'pw-unlock') { ev.preventDefault(); document.querySelector('[data-p="unlock"]')?.click(); }
+});
+
 // ---------- Klikovi ----------
 document.addEventListener('click', async (ev) => {
   const navBtn = ev.target.closest('#nav button');
   if (navBtn) {
     const r = navBtn.dataset.go;
     if (r === 'today') S.inWorkout = !!activeSession() && S.inWorkout;
-    go(r);
+    // Glavne kartice: Nazad vodi na Danas, a s Danas izlazi iz aplikacije.
+    const inWk = S.inWorkout && !!activeSession();
+    navStack.length = 0;
+    if (r !== 'today') navStack.push({ route: 'today', arg: null, inWorkout: inWk });
+    go(r, null, { fromBack: true });
     return;
   }
   if (ev.target.closest('#update-btn')) {
@@ -1403,6 +1922,7 @@ document.addEventListener('click', async (ev) => {
     case 'fix-last': {
       const entry = currentEntry(s);
       const last = entry.sets.pop();
+      if (typeof last.weight === 'number') entry.weight = last.weight;
       entry.awaitingForm = false;
       entry.form = null;
       await saveSession(s);
@@ -1541,7 +2061,7 @@ document.addEventListener('click', async (ev) => {
       await saveSession(s);
       S.inWorkout = false;
       S.ui = {};
-      go('today');
+      go(el.dataset.photo ? 'photos' : 'today');
       break;
     case 'prog-tab':
       S.ui.progTab = el.dataset.t;
@@ -1619,7 +2139,10 @@ document.addEventListener('click', async (ev) => {
         if (!Number.isFinite(v) || v < 0 || v > 600) { bad = true; return; }
         sess.entries[+i].sets[+j][f] = v;
       });
-      document.querySelectorAll('[data-edit-w]').forEach((sel) => { sess.entries[+sel.dataset.editW].weight = +sel.value; });
+      document.querySelectorAll('[data-edit-w]').forEach((sel) => {
+        const [i, j] = sel.dataset.editW.split(':');
+        sess.entries[+i].sets[+j].weight = +sel.value;
+      });
       if (bad) { $('#edit-err').innerHTML = '<div class="alert warn"><b>Provjeri unos.</b> Upiši cijele brojeve.</div>'; break; }
       await saveSession(sess);
       go('progress');
@@ -1718,6 +2241,7 @@ async function init() {
     try { await navigator.storage.persist(); } catch { /* nije podržano */ }
   }
   render();
+  setupBack();
   setupSW();
   const obs = new MutationObserver(() => { if (document.getElementById('persist-status')) persistStatus(); });
   obs.observe(main(), { childList: true });

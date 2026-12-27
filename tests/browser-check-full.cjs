@@ -77,7 +77,12 @@ function check(cond, msg) { console.log(`${cond ? 'OK  ' : 'FAIL'} ${msg}`); if 
   await page.clock.fastForward(2000);
   check(await page.locator('button:has-text("Na hrvanje")').isDisabled(), '5,6 ali prije 15 min: i dalje zaključano');
   await page.clock.fastForward(15 * 60 * 1000);
-  check(!(await page.locator('button:has-text("Na hrvanje")').isDisabled()), 'poslije 15 min i 5,6: hrvanje otključano');
+  await page.waitForTimeout(400);
+  check(await page.locator('button:has-text("Na hrvanje")').isDisabled(), 'poslije 15 min: 5,6 upisano PRIJE isteka ne otključava');
+  await page.fill('#sugar-preWrestling', '5,8');
+  await click('Sačuvaj');
+  await seen('5,8 mmol/L');
+  check(!(await page.locator('button:has-text("Na hrvanje")').isDisabled()), '5,8 upisano poslije isteka: hrvanje otključano');
   await click('Na hrvanje');
   await page.waitForSelector('text=Počni hrvanje');
   check(await seen('Stav i kretanje'), 'runda 1: Stav i kretanje');
