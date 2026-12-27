@@ -85,6 +85,8 @@ export function gateCanContinue(gate, now) {
   if (!gate || !gate.lastLevel) return false;
   if (gate.lastLevel !== 'ok') return false;
   if (gate.waitUntil && now < gate.waitUntil) return false;
+  // Otključava samo mjerenje upisano NAKON isteka čekanja.
+  if (gate.waitUntil && !(gate.lastTs >= gate.waitUntil)) return false;
   return true;
 }
 
@@ -116,10 +118,17 @@ export function trainingBlock(measurements, now) {
     if (sorted[i].value < SUGAR.CAUTION) { idx = i; break; }
   }
   if (idx === -1) return null;
-  const until = sorted[idx].ts + SUGAR.WAIT_MINUTES * 60 * 1000;
-  const okAfter = sorted.slice(idx + 1).some((m) => m.value >= SUGAR.CAUTION && m.value <= SUGAR.HIGH);
+  const low = sorted[idx];
+  const until = low.ts + SUGAR.WAIT_MINUTES * 60 * 1000;
+  // Nisko nekog od prethodnih dana: samo mora proći 15 min (i preko ponoći).
+  // Dovoljno je obavezno mjerenje na početku treninga.
+  if (startOfDay(low.ts) < today) {
+    return now < until ? { type: 'wait', until, needMeasure: false, previousDay: true } : null;
+  }
+  // Danas: treba mjerenje od 5 do 13,9 upisano NAKON isteka 15 min.
+  const okAfter = sorted.slice(idx + 1).some((m) => m.ts >= until && m.value >= SUGAR.CAUTION && m.value <= SUGAR.HIGH);
   if (okAfter && now >= until) return null;
-  return { type: 'wait', until, needMeasure: !okAfter };
+  return { type: 'wait', until, needMeasure: true, previousDay: false };
 }
 
 // Kraj čekanja od 15 min poslije zadnjeg mjerenja ispod 5 (za zvuk i vibraciju)
@@ -244,6 +253,12 @@ export function upperFor(ex, plankUpper) {
   return ex.kind === 'plank' ? plankUpper : ex.reps[1];
 }
 
+// Težina se čuva uz svaku seriju. Stari zapisi nemaju je u seriji: tada važi težina vježbe.
+export function setWeight(entry, set) {
+  if (set && typeof set.weight === 'number') return set.weight;
+  return entry && typeof entry.weight === 'number' ? entry.weight : 0;
+}
+
 export function setValue(ex, set) {
   if (!set) return null;
   if (ex.kind === 'plank') return set.seconds;
@@ -256,11 +271,12 @@ export function targetFor({ ex, setIndex, prevEntry, weight, variant, plankUpper
   const lo = ex.reps[0];
   const hi = upperFor(ex, plankUpper);
   if (!prevEntry || !prevEntry.sets || !prevEntry.sets[setIndex]) return lo;
+  const prevSet = prevEntry.sets[setIndex];
   const raised =
-    ((ex.kind === 'single' || ex.kind === 'double') && weight > (prevEntry.weight ?? 0)) ||
+    ((ex.kind === 'single' || ex.kind === 'double') && weight > setWeight(prevEntry, prevSet)) ||
     (ex.kind === 'body' && (variant ?? 0) > (prevEntry.variant ?? 0));
   if (raised) return lo;
-  const base = setValue(ex, prevEntry.sets[setIndex]);
+  const base = setValue(ex, prevSet);
   if (light || prevEntry.form === 'bad') return Math.min(base, hi);
   const step = ex.kind === 'plank' ? PLANK.STEP_TARGET : 1;
   return Math.min(base + step, hi);
@@ -291,7 +307,10 @@ export function suggestionFor({ ex, entry, setsPlanned, light, plankUpper }) {
   });
   if (!allTop) return null;
   if (weighted) {
-    const to = nextWeight(ex.kind, entry.weight);
+    // Veću težinu predloži samo ako su sve serije urađene na istoj težini.
+    const ws = entry.sets.map((st) => setWeight(entry, st));
+    if (!ws.every((w) => w === ws[0])) return null;
+    const to = nextWeight(ex.kind, ws[0]);
     if (to === null) return { type: 'info', text: MAX_WEIGHT_TEXT };
     return { type: 'weightUp', to, text: `Sljedeći put teže: ${to} kg. Cilj ${ex.reps[0]} ponavljanja.` };
   }
@@ -313,10 +332,14 @@ export function suggestionFor({ ex, entry, setsPlanned, light, plankUpper }) {
 // Ocjena za rekord: veće je bolje
 export function entryScore(ex, entry) {
   if (!entry || !entry.sets || !entry.sets.length) return null;
-  const best = Math.max(...entry.sets.map((s) => setValue(ex, s)));
-  if (ex.kind === 'plank') return [best];
-  if (ex.kind === 'body') return [entry.variant ?? 0, best];
-  return [entry.weight ?? 0, best];
+  if (ex.kind === 'plank') return [Math.max(...entry.sets.map((st) => setValue(ex, st)))];
+  if (ex.kind === 'body') return [entry.variant ?? 0, Math.max(...entry.sets.map((st) => setValue(ex, st)))];
+  let best = null;
+  for (const st of entry.sets) {
+    const t = [setWeight(entry, st), setValue(ex, st)];
+    if (!best || cmp(t, best) > 0) best = t;
+  }
+  return best;
 }
 
 function cmp(a, b) {

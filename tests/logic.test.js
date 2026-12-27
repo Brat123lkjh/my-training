@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseDecimal, evaluateSugar, isSecondLow, updateGate, gateCanContinue,
   nextWorkoutType, setsPerExercise, isCompleted, trainedRecently, weeklyCount, nightCheckDue, startOfWeek,
-  platesPerSide, platesText, nextWeight, prevWeight, targetFor, suggestionFor, isRecord,
+  platesPerSide, platesText, nextWeight, prevWeight, setWeight, targetFor, suggestionFor, isRecord,
   wrestlingAt, wrestlingTotalSec, trainingBlock, lastLowWaitUntil, parseVideo, embedUrl, buildBackup, parseBackup, sugarCsv,
 } from '../js/logic.js';
 import { EXERCISES, SUGAR_TEXT, WEIGHTS_SINGLE, WEIGHTS_DOUBLE } from '../js/config.js';
@@ -112,17 +112,20 @@ test('ekran niskog šećera uvijek ima rečenicu o gutanju', () => {
   }
 });
 
-test('nastavak tek poslije 15 min i mjerenja od 5 naviše', () => {
+test('nastavak tek poslije 15 min i mjerenja od 5 naviše upisanog NAKON isteka', () => {
   const t0 = 1_000_000_000_000;
   let g = updateGate(null, { value: 4.5, ts: t0 });
   assert.equal(gateCanContinue(g, t0 + 20 * 60000), false); // još 4,5
-  g = updateGate(g, { value: 5.5, ts: t0 + 5 * 60000 });     // mjerenje ranije
-  assert.equal(gateCanContinue(g, t0 + 10 * 60000), false);  // nije prošlo 15 min
+  g = updateGate(g, { value: 5.5, ts: t0 + 5 * 60000 });     // mjerenje prije isteka
+  assert.equal(gateCanContinue(g, t0 + 10 * 60000), false);
+  assert.equal(gateCanContinue(g, t0 + 60 * 60000), false, 'ranije mjerenje ne otključava ni kasnije');
+  g = updateGate(g, { value: 5.5, ts: t0 + 15 * 60000 });    // tačno na isteku
   assert.equal(gateCanContinue(g, t0 + 15 * 60000), true);
   g = updateGate(g, { value: 4.2, ts: t0 + 16 * 60000 });    // opet nisko: novih 15 min
   g = updateGate(g, { value: 6, ts: t0 + 20 * 60000 });
-  assert.equal(gateCanContinue(g, t0 + 25 * 60000), false);
-  assert.equal(gateCanContinue(g, t0 + 31 * 60000), true);
+  assert.equal(gateCanContinue(g, t0 + 40 * 60000), false, 'mjerenje prije novog isteka');
+  g = updateGate(g, { value: 6, ts: t0 + 32 * 60000 });
+  assert.equal(gateCanContinue(g, t0 + 32 * 60000), true);
   assert.equal(gateCanContinue(updateGate(null, { value: 8, ts: t0 }), t0), true);
   assert.equal(gateCanContinue(updateGate(null, { value: 14.5, ts: t0 }), t0), false);
 });
@@ -435,7 +438,7 @@ test('nisko poslije treninga ili na Danas: nije dnevna zabrana, nego čekanje', 
   }
 });
 
-test('zadnje mjerenje ispod 5: 15 min i novo mjerenje od 5 do 13,9', () => {
+test('zadnje mjerenje ispod 5 (danas): 15 min i novo mjerenje od 5 do 13,9 NAKON isteka', () => {
   const list = [m(4.5, 'pre', T0)];
   let b = trainingBlock(list, T0 + MIN);
   assert.equal(b.type, 'wait');
@@ -443,14 +446,15 @@ test('zadnje mjerenje ispod 5: 15 min i novo mjerenje od 5 do 13,9', () => {
   assert.equal(b.needMeasure, true);
   assert.equal(trainingBlock(list, T0 + 3 * 3600000).type, 'wait', 'samo vrijeme nije dovoljno');
   list.push(m(7.5, 'recheck', T0 + 5 * MIN));
-  b = trainingBlock(list, T0 + 10 * MIN);
-  assert.equal(b.type, 'wait', 'dobro mjerenje, ali nije prošlo 15 min');
-  assert.equal(b.needMeasure, false);
-  assert.equal(trainingBlock(list, T0 + 15 * MIN), null, 'poslije 15 min može');
+  assert.equal(trainingBlock(list, T0 + 10 * MIN).type, 'wait');
+  assert.equal(trainingBlock(list, T0 + 30 * MIN).type, 'wait', 'mjerenje prije isteka ne otključava');
+  list.push(m(7.1, 'recheck', T0 + 16 * MIN));
+  assert.equal(trainingBlock(list, T0 + 16 * MIN), null, 'mjerenje poslije isteka otključava');
 });
 
 test('poslije niskog: 14,0 nije dovoljno, 13,9 i 5,0 jesu', () => {
   assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(14, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN).type, 'wait');
+  assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(6, 'recheck', T0 + 10 * MIN)], T0 + 30 * MIN).type, 'wait', 'prije isteka');
   assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(13.9, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN), null);
   assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(5, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN), null);
   assert.equal(trainingBlock([m(4.9, 'anytime', T0), m(4.95, 'recheck', T0 + 20 * MIN)], T0 + 30 * MIN).type, 'wait');
@@ -468,8 +472,54 @@ test('bez mjerenja ispod 5: nema zabrane', () => {
 });
 
 test('tajmer za zvuk ostaje i kad zabrana prestane', () => {
-  const list = [m(4.5, 'pre', T0), m(7.5, 'recheck', T0 + 5 * MIN)];
+  const list = [m(4.5, 'pre', T0), m(7.5, 'recheck', T0 + 15 * MIN)];
   assert.equal(lastLowWaitUntil(list), T0 + 15 * MIN);
   assert.equal(trainingBlock(list, T0 + 15 * MIN), null);
   assert.equal(lastLowWaitUntil([m(6, 'pre', T0)]), null);
+});
+
+test('nisko PRETHODNIH dana: na Danas ne traži dodatno mjerenje', () => {
+  const y = new Date(2027, 0, 4, 18, 0).getTime();
+  assert.equal(trainingBlock([m(4.2, 'anytime', y)], T0), null);
+  assert.equal(trainingBlock([m(3.5, 'post', y)], T0), null);
+});
+
+test('preko ponoći: uvijek bar 15 min od niskog mjerenja', () => {
+  const late = new Date(2027, 0, 4, 23, 55).getTime();
+  const b = trainingBlock([m(4.4, 'anytime', late)], new Date(2027, 0, 5, 0, 5).getTime());
+  assert.equal(b.type, 'wait');
+  assert.equal(b.needMeasure, false, 'samo čekanje, bez dodatnog mjerenja');
+  assert.equal(b.until, late + 15 * MIN);
+  assert.equal(trainingBlock([m(4.4, 'anytime', late)], new Date(2027, 0, 5, 0, 10).getTime()), null);
+  const lowPre = new Date(2027, 0, 4, 23, 58).getTime();
+  assert.equal(trainingBlock([m(3.5, 'pre', lowPre)], new Date(2027, 0, 5, 0, 1).getTime()).type, 'wait', 'dnevna zabrana je prošla, ali 15 min nije');
+  assert.equal(trainingBlock([m(3.5, 'pre', lowPre)], new Date(2027, 0, 5, 0, 14).getTime()), null);
+});
+
+// ---------- 7. Težina uz svaku seriju ----------
+test('težina se čuva uz seriju; stari zapisi koriste težinu vježbe', () => {
+  const entry = { weight: 18, sets: [{ reps: 10, weight: 14 }, { reps: 9 }] };
+  assert.equal(setWeight(entry, entry.sets[0]), 14);
+  assert.equal(setWeight(entry, entry.sets[1]), 18, 'stari zapis bez težine u seriji');
+  assert.equal(setWeight({ sets: [] }, { reps: 5 }), 0);
+});
+
+test('veća težina samo ako su sve serije na istoj težini', () => {
+  const ex = EXERCISES.A1;
+  const mixed = { weight: 18, sets: [{ reps: 12, weight: 14 }, { reps: 12, weight: 18 }], form: 'clean' };
+  assert.equal(suggestionFor({ ex, entry: mixed, setsPlanned: 2 }), null);
+  const same = { weight: 18, sets: [{ reps: 12, weight: 14 }, { reps: 12, weight: 14 }], form: 'clean' };
+  assert.equal(suggestionFor({ ex, entry: same, setsPlanned: 2 }).to, 18, 'prijedlog od težine serija');
+  const old = { weight: 14, sets: [{ reps: 12 }, { reps: 12 }], form: 'clean' };
+  assert.equal(suggestionFor({ ex, entry: old, setsPlanned: 2 }).to, 18, 'stari zapis i dalje radi');
+});
+
+test('"Prošli ja" i rekord gledaju težinu serije', () => {
+  const ex = EXERCISES.A1;
+  const prev = { weight: 18, sets: [{ reps: 10, weight: 14 }, { reps: 8, weight: 18 }] };
+  assert.equal(targetFor({ ex, setIndex: 0, prevEntry: prev, weight: 14 }), 11, 'serija 1 je bila na 14');
+  assert.equal(targetFor({ ex, setIndex: 0, prevEntry: prev, weight: 18 }), 8, 'teže od serije 1: donja granica');
+  assert.equal(targetFor({ ex, setIndex: 1, prevEntry: prev, weight: 18 }), 9);
+  assert.equal(isRecord(ex, { weight: 14, sets: [{ reps: 12, weight: 14 }] }, [prev]), false, '18 kg serija je jača');
+  assert.equal(isRecord(ex, { weight: 18, sets: [{ reps: 9, weight: 18 }] }, [prev]), true);
 });

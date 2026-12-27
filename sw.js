@@ -1,5 +1,5 @@
 // Offline rad. Kod svake nove verzije promijeni VERSION (isto kao APP_VERSION u js/config.js).
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const CACHE = `my-training-${VERSION}`;
 const ASSETS = [
   './',
@@ -9,6 +9,7 @@ const ASSETS = [
   './js/config.js',
   './js/db.js',
   './js/logic.js',
+  './js/vault.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

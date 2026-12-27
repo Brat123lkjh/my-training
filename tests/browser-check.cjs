@@ -118,9 +118,9 @@ function check(cond, msg) {
   await shot('06-sazetak');
   await click('Gotovo');
   check(await seen('Zadnji šećer je bio ispod 5.'), 'poslije 4,5: novi trening tek poslije 15 min i mjerenja 5-13,9');
+  await page.clock.fastForward(15 * 60000);
   await page.fill('#sugar-recheck', '6');
   await click('Sačuvaj');
-  await page.clock.fastForward(15 * 60000);
   await page.waitForSelector('text=Počni trening B');
   check(true, 'poslije završenog A slijedi B');
   check(await page.isVisible('text=Nisi imao dan odmora'), 'upozorenje: nema dana odmora (ne blokira)');
@@ -141,10 +141,8 @@ function check(cond, msg) {
   check(await seen('Danas bez treninga zbog niskog šećera. Vidimo se sljedeći put.'), 'poslije 3,8: danas bez treninga');
   await page.clock.fastForward(24 * 3600000);
   await page.reload();
-  await page.fill('#sugar-recheck', '7');
-  await click('Sačuvaj');
   await page.waitForSelector('text=Počni trening B');
-  check(true, 'prekinut trening: sutradan opet B');
+  check(true, 'prekinut trening: sutradan opet B (bez dodatnog mjerenja na Danas)');
 
   // Visok šećer
   await click('Počni trening B');

@@ -64,12 +64,15 @@ const ALARM = 'Ako gasiš ekran, postavi alarm na telefonu.';
   check(!(await startVisible()) && await seen('Zadnji šećer je bio ispod 5.'), 'i poslije zatvaranja aplikacije');
   await page.fill('#sugar-recheck', '7,5');
   await click('Sačuvaj');
-  check(await seen('Novo mjerenje je dobro. Sačekaj da prođe vrijeme.'), '7,5 prije 15 min: i dalje čeka');
+  check(await seen('Mjerenje upisano prije isteka se čuva, ali ne otključava trening.'), '7,5 prije 15 min: sačuvano, ali i dalje čeka');
   check(!(await startVisible()), 'nema dugmeta prije 15 min');
   const v0 = await vibCount();
   await page.clock.fastForward(15 * 60000);
   await page.waitForTimeout(600);
-  check(await startVisible(), 'poslije 15 min i 7,5: može novi trening');
+  check(!(await startVisible()), 'poslije 15 min: 7,5 upisano ranije ne otključava');
+  await page.fill('#sugar-recheck', '7,1');
+  await click('Sačuvaj');
+  check(await startVisible(), 'poslije 15 min i novog mjerenja 7,1: može novi trening');
   check((await vibCount()) > v0, 'kad istekne 15 min: vibracija (i zvuk)');
 
   // --- Slučaj 3: "Loše mi je" na ekranu Danas
@@ -102,10 +105,8 @@ const ALARM = 'Ako gasiš ekran, postavi alarm na telefonu.';
   check(await seen(LOW_TEXT) && !(await startVisible()), 'nisko tokom treninga: tog dana nema novog');
   await page.clock.fastForward(24 * 3600000);
   await page.reload(); await page.clock.resume();
-  check(await seen('Zadnji šećer je bio ispod 5.'), 'sutradan: nema dnevne zabrane, ali traži novo mjerenje');
-  await page.fill('#sugar-recheck', '6,2');
-  await click('Sačuvaj');
-  check(await startVisible(), 'sutradan poslije mjerenja 6,2: može');
+  check(await startVisible(), 'sutradan: bez dodatnog mjerenja na Danas, može početi');
+  check((await page.locator('#sugar-recheck').count()) === 0, 'sutradan: nema polja za dodatno mjerenje');
 
   // --- Vibracija na kraju odmora i u hrvanju, alarm u treningu
   await page.getByRole('button', { name: 'Podešavanja' }).click();
@@ -122,6 +123,10 @@ const ALARM = 'Ako gasiš ekran, postavi alarm na telefonu.';
   await page.clock.fastForward(15 * 60000);
   await page.waitForTimeout(600);
   check((await vibCount()) > v, 'u treningu: kraj čekanja od 15 min vibrira');
+  check(await page.locator('[data-a="gate-continue"]').isDisabled(), 'u treningu: 6 upisano prije isteka ne otključava');
+  await page.fill('#sugar-pre', '6,1');
+  await click('Sačuvaj');
+  await seen('6,1 mmol/L');
   await click('Dalje');
   await click('Dalje na vježbe');
   await click('Serija gotova');
