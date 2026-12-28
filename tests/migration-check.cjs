@@ -1,5 +1,6 @@
-// Prelaz sa stare verzije (1.0.1) na trenutnu: ništa se ne smije izgubiti.
-// Stara verzija se uzima iz git istorije (OLD_REF, zadano: zadnji commit verzije 1.0.1).
+// Prelaz sa stare verzije na trenutnu: ništa se ne smije izgubiti.
+// Stara verzija se uzima iz git istorije (OLD_REF, zadano: verzija 1.1.0; 682e8c2 je 1.0.1).
+// Ako stara verzija ima Slike, test postavi šifru i doda generisanu sliku.
 // Pokretanje iz foldera repozitorija: node tests/migration-check.cjs
 const { chromium } = require('playwright');
 const { execSync } = require('child_process');
@@ -8,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const OLD_REF = process.env.OLD_REF || '682e8c2';
+const OLD_REF = process.env.OLD_REF || '975b16b';
 const PORT = 8125;
 const REPO = path.resolve(__dirname, '..');
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-migr-'));
@@ -57,8 +58,10 @@ function putVersion(ref) {
   // Podaci napravljeni kroz ekrane stare verzije: trening, mjerenja, mjere, podešavanja.
   await page.locator('#nav button', { hasText: 'Podešavanja' }).click();
   await page.locator('[data-a="toggle-light"]').click();
+  await page.waitForSelector('text=ISKLJUČEN');
   await page.fill('#vid-A1', 'https://www.youtube.com/watch?v=abcdefghijk');
   await page.locator('[data-a="vid-save"][data-slot="A1"]').click();
+  await page.waitForSelector('#vid-msg .alert');
   await page.locator('#nav button', { hasText: 'Danas' }).click();
   await click('Počni trening A');
   await page.fill('#sugar-pre', '7,5');
@@ -92,8 +95,38 @@ function putVersion(ref) {
   await page.waitForTimeout(500);
   await page.reload();
   await page.waitForSelector('text=Danas');
+  const PW = 'Migracija-123';
+  const hasPhotos = await page.isVisible('#nav button:has-text("Slike")');
+  const rawPhotos = () => page.evaluate(async () => {
+    const req = indexedDB.open('my-training');
+    const d = await new Promise((r) => { req.onsuccess = () => r(req.result); });
+    if (![...d.objectStoreNames].includes('photos')) { d.close(); return null; }
+    const get = (n) => new Promise((r) => { const q = d.transaction(n).objectStore(n).getAll(); q.onsuccess = () => r(q.result); });
+    const ph = await get('photos'); const v = await get('vault');
+    d.close();
+    const hex = (u) => Array.from(u).map((b) => b.toString(16).padStart(2, '0')).join('');
+    return JSON.stringify([ph.map((p) => [p.id, p.ts, p.label, hex(p.iv), hex(p.data), hex(p.thumb)]), v.map((x) => [hex(x.salt), hex(x.wrapped)])]);
+  });
+  if (hasPhotos) {
+    await page.locator('#nav button', { hasText: 'Slike' }).click();
+    await page.fill('#pw1', PW);
+    await page.fill('#pw2', PW);
+    await click('Postavi šifru');
+    await page.waitForSelector('text=Šifra je postavljena.', { timeout: 20000 });
+    const jpg = Buffer.from(await page.evaluate(async () => {
+      const c = document.createElement('canvas'); c.width = 200; c.height = 300;
+      const x = c.getContext('2d'); x.fillStyle = '#12B5A6'; x.fillRect(0, 0, 200, 300);
+      const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9));
+      return Array.from(new Uint8Array(await b.arrayBuffer()));
+    }));
+    await page.setInputFiles('input[data-photo-input="gallery"]', { name: 'm.jpg', mimeType: 'image/jpeg', buffer: jpg });
+    await page.waitForSelector('text=Slika je sačuvana.', { timeout: 10000 });
+    await page.locator('#nav button', { hasText: 'Danas' }).click();
+  }
+  const photosBefore = await rawPhotos();
   const before = await page.evaluate(async () => (await import('./js/db.js')).db.exportAll());
-  check(before.sessions.length === 1 && before.measurements.length === 3 && before.body.length === 1 && before.settings.length >= 2,
+  check(before.sessions.length === 1 && before.measurements.length === 3 && before.body.length === 1
+    && before.settings.find((x) => x.key === 'videos').value.A1 && before.settings.find((x) => x.key === 'light').value === false,
     `stara verzija ima trening, mjerenja, mjere i podešavanja (${before.sessions.length}/${before.measurements.length}/${before.body.length}/${before.settings.length})`);
 
   // Objavi novu verziju na istom mjestu
@@ -124,7 +157,10 @@ function putVersion(ref) {
     d.close();
     return out;
   });
-  check(stores[0] === 2 && stores[1].includes('photos') && stores[1].includes('vault'), `baza nadograđena (verzija ${stores[0]}: ${stores[1].join(', ')})`);
+  check(stores[0] === 2 && stores[1].includes('photos') && stores[1].includes('vault'), `baza ima tabele za slike (verzija ${stores[0]}: ${stores[1].join(', ')})`);
+  if (hasPhotos) {
+    check(photosBefore === (await rawPhotos()) && JSON.parse(photosBefore)[0].length === 1, 'šifrovane slike i ključ su ostali isti');
+  }
 
   // Stari zapisi rade u novoj verziji
   await page.locator('#nav button', { hasText: 'Napredak' }).click();
@@ -136,8 +172,23 @@ function putVersion(ref) {
   check(shown.length >= 1 && shown.every((w) => w === oldW), `stari trening: svaka serija pokazuje težinu vježbe (${oldW} kg: ${shown})`);
   await page.locator('#nav button', { hasText: 'Danas' }).click();
   check(await page.isVisible('text=Trening A') || await page.isVisible('text=Trening B'), 'Danas radi sa starim podacima');
+  check(await page.isVisible('.map-card') && await page.isVisible('.past-card') && await page.isVisible('.wr-card'), 'Danas: nove kartice rade sa starim podacima');
+  check(await page.isVisible('.past-card table.goals'), 'Prošli ja: tabela s ciljevima iz starih podataka');
+  await page.locator('#nav button', { hasText: 'Vježbe' }).click();
+  await page.getByRole('button', { name: 'Čučanj s bučicom' }).click();
+  await page.waitForSelector('a.yt');
+  const yt = await page.getAttribute('a.yt', 'href');
+  check(yt === 'https://www.youtube.com/watch?v=abcdefghijk', `vlastiti video link iz stare verzije ostaje (${yt})`);
   await page.locator('#nav button', { hasText: 'Slike' }).click();
-  check(await page.isVisible('text=Ako zaboraviš šifru, slike se ne mogu vratiti.'), 'novi odjeljak Slike radi');
+  if (hasPhotos) {
+    await page.fill('#pw-unlock', PW);
+    await click('Otključaj');
+    await page.waitForSelector('text=Dodaj sliku', { timeout: 20000 });
+    await page.waitForTimeout(500);
+    check((await page.locator('img[data-thumb][src^="blob:"]').count()) === 1, 'stara šifra otvara staru sliku u novoj verziji');
+  } else {
+    check(await page.isVisible('text=Ako zaboraviš šifru, slike se ne mogu vratiti.'), 'novi odjeljak Slike radi');
+  }
 
   await browser.close();
   server.close();

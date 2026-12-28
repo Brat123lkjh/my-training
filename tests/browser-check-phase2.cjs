@@ -203,6 +203,8 @@ function withExif(jpeg) {
   check(await seen('Provjeri je li slika ostala i u galeriji.'), 'poslije slikanja: podsjetnik za galeriju');
   await page.locator('[data-p="label"][data-l="front"]').click();
   await page.setInputFiles('input[data-photo-input="gallery"]', { name: 'velika.jpg', mimeType: 'image/jpeg', buffer: bigJpeg });
+  await page.waitForSelector('#pending-card', { timeout: 10000 });
+  await page.locator('[data-p="pending-save"]').click();
   check(await seen('Slika je sačuvana.', 10000), 'slika iz galerije sačuvana');
   check(!(await page.isVisible('text=Provjeri je li slika ostala i u galeriji.')), 'iz galerije: bez podsjetnika za galeriju');
   await page.waitForTimeout(500);
@@ -398,9 +400,9 @@ function withExif(jpeg) {
 
   // Uvoz slika vraća iste slike
   await page.setInputFiles('#photo-import', photoFile);
-  check(await seen('Uvezeno slika: 2.'), 'uvoz backupa slika');
-  await page.fill('#pw-unlock', 'NovaSifra-99');
-  await click('Otključaj');
+  await page.fill('#pw-import', 'NovaSifra-99');
+  await click('Provjeri i uvezi');
+  check(await seen('Uvezeno slika: 2.', 20000), 'uvoz backupa slika');
   await seen('Dodaj sliku', 15000);
   const h2 = await hashes();
   check(JSON.stringify(h1) === JSON.stringify(h2), 'izvoz, brisanje pa uvoz vraća iste slike');
@@ -414,6 +416,8 @@ function withExif(jpeg) {
     };
   });
   await page.setInputFiles('input[data-photo-input="gallery"]', { name: 'x.jpg', mimeType: 'image/jpeg', buffer: plainJpeg });
+  await page.waitForSelector('#pending-card', { timeout: 10000 });
+  await page.locator('[data-p="pending-save"]').click();
   check(await seen('Nema dovoljno mjesta na telefonu.', 10000), 'nema mjesta: jasna greška');
   const stillThere = await page.evaluate(async () => (await (await import('./js/db.js')).db.all('photos')).length);
   check(stillThere === 2, 'nema mjesta: postojeće slike su sačuvane');

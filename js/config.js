@@ -1,6 +1,6 @@
 // Sve granice, liste i tekstovi pravila su ovdje, na jednom mjestu.
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 // Šećer u mmol/L
 export const SUGAR = {
@@ -73,42 +73,42 @@ export const WARMUP = [
 export const EXERCISES = {
   A1: {
     name: 'Čučanj s bučicom', kind: 'single', reps: [8, 12], perSide: false, start: 14,
-    video: '3O77G_yiFUw',
+    video: '0OWbS1WiUGU',
     points: 'Drži bučicu uspravno uz grudi, stopala u širini ramena, spuštaj se 3 sekunde, pete ostaju na podu.',
     errors: 'Pete se dižu, koljena padaju unutra, leđa se savijaju.',
     feel: 'Prednja strana butina i stražnjica.',
   },
   A2: {
     name: 'Veslanje jednom rukom', kind: 'single', reps: [8, 12], perSide: true, sideWord: 'ruci', start: 14,
-    video: 'zYUTvg3K1mE',
+    video: 'Pw3glZCQMGM',
     points: 'Druga ruka na stolici, leđa ravna, vuci lakat prema kuku.',
     errors: 'Trzanje, okretanje trupa, rame uz uho.',
     feel: 'Leđa sa strane, ispod pazuha.',
   },
   A3: {
     name: 'Potisak s poda', kind: 'double', reps: [8, 12], perSide: false, start: 10,
-    video: 'T0Y3OBF1bNI',
+    video: 'maCG2yJl34o',
     points: 'Lezi na leđa, savij koljena, guraj iznad grudi, spusti dok nadlaktice ne dotaknu pod.',
     errors: 'Laktovi pod 90 stepeni od tijela, odbijanje od poda.',
     feel: 'Grudi i triceps.',
   },
   A4: {
     name: 'Rumunsko mrtvo dizanje', kind: 'double', reps: [10, 12], perSide: false, start: 10,
-    video: 't8xPdRb0gQs',
+    video: 'wqMYwk_-P14',
     points: 'Koljena malo savijena, guraj kukove nazad, leđa ravna, bučice idu uz noge do ispod koljena.',
     errors: 'Savijena leđa, previše savijena koljena, bučice daleko od nogu.',
     feel: 'Zadnja loža, ne donja leđa.',
   },
   A5: {
     name: 'Biceps', kind: 'single', reps: [10, 15], perSide: true, sideWord: 'ruci', start: 8,
-    video: 'Zl1eiQN5Dxs',
+    video: 'MKWBV29S6c0',
     points: 'Lakat miruje uz tijelo.',
     errors: 'Njihanje trupa, lakat ide naprijed.',
     feel: 'Prednja strana nadlaktice.',
   },
   B1: {
     name: 'Bugarski čučanj', kind: 'single', reps: [8, 10], perSide: true, sideWord: 'nozi', start: 0,
-    video: 'zFbhMqkvg6o',
+    video: 'bsAEibPzKuo',
     points: 'Stolica uza zid, zadnje stopalo na sjedalu, spuštaj se pravo dolje.',
     errors: 'Prednja noga preblizu stolici, odgurivanje zadnjom nogom.',
     feel: 'Butina i stražnjica prednje noge.',
@@ -116,7 +116,7 @@ export const EXERCISES = {
   B2: {
     name: 'Sklekovi', kind: 'body', reps: [8, 15], perSide: false,
     variants: ['Obični', 'Spuštanje od 3 sekunde', 'Noge na stolici'],
-    video: 'zF0jbubK_jU',
+    video: 'ba8tr1NzwXU',
     points: 'Tijelo ravno, laktovi ukoso nazad.',
     errors: 'Kukovi propadaju, laktovi previše sa strane, pola pokreta.',
     feel: 'Grudi i triceps.',
@@ -124,7 +124,7 @@ export const EXERCISES = {
   B3: {
     name: 'Veslanje ispod stola', kind: 'body', reps: [6, 12], perSide: false,
     variants: ['Obično', 'Spuštanje od 3 sekunde'],
-    video: '6NTruShwwKk',
+    video: 'jjSaYXeKiNk',
     points: 'Lezi ispod stola, uhvati ivicu, vuci grudi prema njoj.',
     warning: 'Provjeri da se sto ne prevrće.',
     swap: 'A2',
@@ -133,14 +133,14 @@ export const EXERCISES = {
   },
   B4: {
     name: 'Potisak iznad glave', kind: 'single', reps: [8, 12], perSide: true, sideWord: 'ruci', start: 8,
-    video: 'rXZWWoJPucM',
+    video: 'sMhkmr27L58',
     points: 'Od ramena do ispružene ruke, stomak čvrst.',
     errors: 'Savijanje u stranu, izvijena donja leđa.',
     feel: 'Ramena i čvrst stomak.',
   },
   B5: {
     name: 'Plank', kind: 'plank', reps: [30, 45], perSide: false,
-    video: 'mH5Sfb_KTGg',
+    video: '9j8-dM55J0M',
     points: 'Podlaktice i prsti na podu, tijelo u ravnoj liniji.',
     errors: 'Kukovi previsoko ili prenisko, zadržavanje daha.',
     feel: 'Stomak, ne donja leđa.',
@@ -152,20 +152,39 @@ export const WORKOUTS = {
   B: ['B1', 'B2', 'B3', 'B4', 'B5'],
 };
 
-// Hrvanje (faza 1: nivo N1)
+// Hrvanje: nivoi (rad/pauza u sekundama)
 export const WRESTLING = { rounds: 5, workSec: 60, restSec: 60, warnSec: 10 };
+export const WRESTLING_LEVELS = [
+  { level: 1, rounds: 5, workSec: 60, restSec: 60 },
+  { level: 2, rounds: 6, workSec: 60, restSec: 60 },
+  { level: 3, rounds: 5, workSec: 90, restSec: 60 },
+  { level: 4, rounds: 6, workSec: 90, restSec: 60 },
+  { level: 5, rounds: 5, workSec: 120, restSec: 60 },
+];
+export const WRESTLING_LEVEL_UP_AFTER = 4; // završena hrvanja na nivou prije ponude sljedećeg
+export const WRESTLING_LIGHT_TEXT = 'Hrvanje se otključava kad isključiš lagani trening.';
 
+// Šesta runda ponavlja "Sve zajedno".
 export const WRESTLING_ROUNDS = [
-  { name: 'Stav i kretanje', video: 'gBAhX5t-GW4', start: 24,
+  { name: 'Stav i kretanje', video: 'iMjA-f-mLGE',
     text: 'Jedna noga pola koraka naprijed, koljena savijena, ruke ispred, glava gore. Mali koraci na sve strane, ne ukrštaj noge.' },
-  { name: 'Promjena nivoa', video: 'gBAhX5t-GW4', start: 200,
+  { name: 'Promjena nivoa', video: 'GdRnWpize4A',
     text: 'Spusti se savijanjem koljena, ne leđa, i vrati se.' },
-  { name: 'Sprawl', video: 'gBAhX5t-GW4', start: 718,
+  { name: 'Sprawl', video: 'cdpOFdi1IR4',
     text: 'Dlanovi na pod, zabaci obje noge nazad, kukovi prema podu, vrati se u stav.' },
-  { name: 'Ulaz u noge', video: 'pZbZJbmSa1w', start: 0,
+  { name: 'Ulaz u noge', video: 'a427utf7x5I',
     text: 'Spusti nivo, duboko zakorači prednjom nogom, lagano spusti to koljeno, prebaci zadnju nogu naprijed i ustani.' },
-  { name: 'Sve zajedno', video: 'gBAhX5t-GW4', start: 24,
+  { name: 'Sve zajedno', video: 'zdfSMXZ1Uso',
     text: 'Kretanje, spuštanje, ulaz, stav, sprawl.' },
 ];
+
+// Put do maja: 66 polja, etapa na svakih 11 polja
+export const MAP = {
+  start: [2026, 12, 29], // godina, mjesec, dan
+  end: [2027, 5, 31],
+  fields: 66,
+  stageEvery: 11,
+  stages: ['Start', 'Navika', 'Snaga', 'Izdržljivost', 'Forma', 'Maj'],
+};
 
 export const LIGHT_NOTE = 'Isključi kad s doktorom dogovoriš terapiju za dane treninga.';

@@ -102,7 +102,7 @@ function check(cond, msg) { console.log(`${cond ? 'OK  ' : 'FAIL'} ${msg}`); if 
   check(true, 'hrvanje gotovo poslije 5 rundi');
   await click('Preskoči, na sažetak');
   await page.waitForSelector('text=Trening A završen');
-  check(await seen('Hrvanje: 5 od 5 rundi'), 'sažetak: 5 od 5 rundi');
+  check(await seen('Hrvanje N1: 5 od 5 rundi'), 'sažetak: N1, 5 od 5 rundi');
   check(await seen('Sljedeći put teže: 18 kg. Cilj 8 ponavljanja.'), 'prijedlog: čučanj 14 → 18 kg');
   check(await seen('Sljedeći put lakše: 4 kg.'), '"Loša" forma: potisak s poda 10 → 4 kg');
   check(!(await page.isVisible('text=Sljedeći put teže: 18 kg. Cilj 10')), 'nema prijedloga za "Može bolje"');
